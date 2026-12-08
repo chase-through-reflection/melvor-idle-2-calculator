@@ -5,7 +5,7 @@ const preferenceFields = [
   'productionStock', 'productionSellByproducts', 'productionComparisonItems',
   'statisticsSearch', 'itemLookupSort',
   'xpIgnoreStock',
-  'queueDraft', 'queueLibrary', 'queueName', 'queueRepeat', 'queueSkill', 'queueCategory', 'queueQuestActions',
+  'queueDraft', 'queueLibrary', 'queueName', 'queueRepeat', 'queueCloseGame', 'queueSkill', 'queueCategory', 'queueQuestActions',
   'combatTrainingSkill',
   'combatIncludeQuestLocations', 'combatLocationFilter', 'combatTarget', 'combatAreaChoice', 'combatRateMode', 'combatKillRate', 'combatHours', 'combatCap', 'combatCollect', 'combatSell',
   'idleStock'

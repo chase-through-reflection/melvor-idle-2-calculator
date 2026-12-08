@@ -446,3 +446,110 @@ test('the managed runtime is staged with the first-party assembly without changi
     }
   }
 });
+
+// A fake game for "close the game during long steps": a clock that waits advance, and a log of bridge calls.
+function closingGame({ inspect, block } = {}) {
+  const game = { clock: 0, calls: [], open: true };
+  game.wait = async (ms, _value, { signal } = {}) => {
+    signal?.throwIfAborted();
+    if (block?.(ms)) {
+      await new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    }
+    game.clock += ms;
+  };
+  game.bridge = {
+    connect: async () => { game.calls.push({ operation: 'connect' }); game.open = true; },
+    close: async () => { game.calls.push({ operation: 'close' }); game.open = false; },
+    connected: () => game.open,
+    async send(operation, payload) {
+      assert(game.open, operation + ' sent while the game was closed');
+      game.calls.push({ operation, payload, at: game.clock });
+      if (operation === 'start') return 'started';
+      if (operation === 'stop') return 'stopped';
+      return inspect(payload, game);
+    }
+  };
+  return game;
+}
+
+test('closing the game during a long timed step reopens it before the time runs out', async () => {
+  let starts = 0;
+  const game = closingGame({ inspect: (_payload, { calls, clock }) => {
+    starts = calls.filter(row => row.operation === 'start').length;
+    if (starts > 1) return 'completed';
+    return 'running:' + (3600000 - clock) + '@' + clock;
+  } });
+  const runner = createActionRunner(game.bridge, targets, { wait: game.wait, now: () => game.clock });
+  runner.start([{ key: 'Woodcutting:YewTree', minutes: 60 }], 'Player', false, undefined, 'pinned-save', { closeGame: true });
+  await turn();
+  const operations = game.calls.map(row => row.operation);
+  assert.deepEqual(operations.slice(0, 2), ['connect', 'start']);
+  assert(operations.includes('close'));
+  const [first, second] = game.calls.filter(row => row.operation === 'start');
+  assert.equal(first.payload.saveHash, 'pinned-save');
+  assert.equal(second.payload.saveHash, undefined);
+  // Reopened about 10% (at least 3 minutes) before the end, with only that time left on the step.
+  assert(second.payload.minutes >= 3 && second.payload.minutes <= 7, 'minutes left: ' + second.payload.minutes);
+  assert(!game.calls.some(row => row.operation === 'stop' && row.at < second.at), 'the timed action was stopped before closing');
+  assert.equal(runner.status().state, 'completed');
+});
+
+test('an item goal becomes a bank total before closing, so offline progress counts toward it', async () => {
+  const targets = new Map([['Woodcutting:YewTree', { skill: 'Woodcutting', target: 'MelvorBase:YewTree', items: ['YewLog'] }]]);
+  const game = closingGame({ inspect: ({ lease }, { calls, clock }) => {
+    const start = calls.findLast(row => row.operation === 'start' && row.payload.lease === lease);
+    if (start.payload.goal.type === 'owned' && start.payload.goal.value === 1000000000) return 'running:-1:500:1000000000@0';
+    if (start.payload.goal.type === 'owned') return 'completed';
+    return 'running:-1:' + Math.floor(clock / 6000) + ':1000@' + clock; // one log every 6 seconds
+  } });
+  const runner = createActionRunner(game.bridge, targets, { wait: game.wait, now: () => game.clock });
+  runner.start([{ key: 'Woodcutting:YewTree', minutes: 0, goal: { type: 'item', item: 'YewLog', value: 1000 } }],
+    'Player', false, undefined, undefined, { closeGame: true });
+  await turn();
+  const starts = game.calls.filter(row => row.operation === 'start');
+  const release = game.calls.find(row => row.operation === 'stop');
+  assert.equal(release.payload.keep, true);
+  assert.deepEqual(starts.map(row => row.payload.goal.type), ['item', 'owned', 'owned']);
+  // 500 in the bank plus the 990 logs still needed when the game closed.
+  assert.deepEqual(starts[2].payload.goal, { type: 'owned', item: 'YewLog', value: 500 + 990 });
+  assert.equal(runner.status().state, 'completed');
+});
+
+test('cancelling while the game is closed leaves the action running and keeps a checkpoint', async () => {
+  let disk;
+  const game = closingGame({
+    inspect: (_payload, { clock }) => 'running:' + (3600000 - clock) + '@' + clock,
+    block: ms => ms > 30 * 60000
+  });
+  const runner = createActionRunner(game.bridge, targets, { wait: game.wait, now: () => game.clock,
+    saveCheckpoint: value => { disk = value; } });
+  runner.start([{ key: 'Woodcutting:YewTree', minutes: 60 }], 'Player', false, undefined, undefined, { closeGame: true });
+  await turn();
+  assert.equal(runner.status().state, 'offline');
+  assert(runner.status().reopenAt > Date.now());
+  runner.cancel();
+  await turn();
+  await turn();
+  assert.equal(runner.status().state, 'cancelled-offline');
+  assert.equal(game.calls.at(-1).operation, 'close');
+  assert.deepEqual(disk.options, { closeGame: true });
+  assert(disk.step.minutes < 60);
+});
+
+test('the game stays open for short steps, crafting-count goals, and when the option is off', async () => {
+  const run = async (step, options) => {
+    const game = closingGame({ inspect: (_payload, { clock }) => clock > 120000 ? 'completed' :
+      'running:' + (step.minutes * 60000 - clock) + ':' + Math.floor(clock / 60000) + ':1000@' + clock });
+    const runner = createActionRunner(game.bridge, new Map([[step.key, { skill: 'Smithing', target: 'MelvorBase:CopperBar',
+      crafting: true, items: ['CopperBar'] }]]), { wait: game.wait, now: () => game.clock });
+    runner.start([step], 'Player', false, undefined, undefined, options);
+    await turn();
+    assert.equal(runner.status().state, 'completed');
+    return game.calls.some(row => row.operation === 'close');
+  };
+  const key = 'Smithing:CopperBar';
+  assert.equal(await run({ key, minutes: 8 }, { closeGame: true }), false);
+  assert.equal(await run({ key, minutes: 600, goal: { type: 'recipes', value: 1000 } }, { closeGame: true }), false);
+  assert.equal(await run({ key, minutes: 600 }, {}), false);
+  assert.equal(await run({ key, minutes: 600 }, { closeGame: true }), true);
+});
