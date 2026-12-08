@@ -788,13 +788,24 @@ function* combatTrainingSearch(catalogue, character, skill, remaining, {
     const missingRunes = replenishRunes ? estimate.costs.filter(cost => rules[cost.id]?.kind === 'rune')
       .map(({ id, quantity }) => ({ id, quantity: Math.max(0, Math.ceil(quantity) - (actualStock[id] ?? 0)) }))
       .filter(row => row.quantity > 0) : [];
-    const first = estimate.phases[0]?.attributes;
-    const foodPerHour = estimate.activeHours > 0 ? estimate.costs.reduce((sum, cost) =>
-      rules[cost.id]?.kind === 'food' ? sum + cost.quantity : sum, 0) / estimate.activeHours : null;
-    const damageTakenPerHour = first?.enemy && first.perHour > 0
-      ? first.enemy.damagePerTurn * first.enemy.turnsPerKill * first.perHour : 0;
+    // Upkeep only breaks ties, so it is worked out on first use. It covers training up to the goal, so a supply
+    // that would run out after the goal is reached isn't charged for food eaten later in the forecast.
+    let upkeep;
+    const upkeepToGoal = () => {
+      if (!upkeep) {
+        const span = finishAtGoal || goalHours == null ? estimate :
+          estimateCombat(target, catalogue.items, { ...options, hours: goalHours });
+        const first = span.phases[0]?.attributes;
+        upkeep = {
+          food: span.activeHours > 0 ? span.costs.reduce((sum, cost) =>
+            rules[cost.id]?.kind === 'food' ? sum + cost.quantity : sum, 0) / span.activeHours : null,
+          damage: first?.enemy && first.perHour > 0 ? first.enemy.damagePerTurn * first.enemy.turnsPerKill * first.perHour : 0
+        };
+      }
+      return upkeep;
+    };
     return { enemy, combat, estimate, xp, perHour: xp / hours, preparation, goalHours, projectedHours, missingRunes,
-      foodPerHour, damageTakenPerHour };
+      get foodPerHour() { return upkeepToGoal().food; }, get damageTakenPerHour() { return upkeepToGoal().damage; } };
   }
 
   function reevaluatePrevious() {
@@ -894,9 +905,8 @@ function* combatTrainingSearch(catalogue, character, skill, remaining, {
   rankedSeeds.sort(compare);
   const first = new Set(rankedSeeds.slice(0, 8));
   if (craft) for (const candidate of rankedSeeds.filter(row => row.preparation).slice(0, 4)) first.add(candidate);
-  for (const initial of first) {
-    exactCandidates.push(initial);
-    if (!inTime()) continue;
+  // Improve a candidate's loadout set by set, slot by slot and food by food against its own enemy, while time allows.
+  function* improve(initial, inBudget) {
     let best = initial;
     let crafted = initial.preparation ? initial : null;
     function consider(attempt) {
@@ -905,7 +915,7 @@ function* combatTrainingSearch(catalogue, character, skill, remaining, {
       if (attempt.preparation && (!crafted || compare(attempt, crafted) < 0)) crafted = attempt;
     }
     for (const set of model.sets) {
-      if (!inTime()) break;
+      if (!inBudget()) break;
       let equipment = best.combat.equipment;
       for (const id of set.items) {
         if (equipment.some(row => row.id === id)) continue;
@@ -924,21 +934,27 @@ function* combatTrainingSearch(catalogue, character, skill, remaining, {
       consider(evaluate({ ...best.combat, equipment }, best.enemy, true));
     }
     for (const [slot, choices] of options) {
-      if (!inTime()) break;
+      if (!inBudget()) break;
       if (slot === 'Weapon' || slot === 'Ammo') continue;
       const originalEquipment = best.combat.equipment;
       for (const choice of [...choices, null]) {
-        if (!inTime()) break;
+        if (!inBudget()) break;
         const equipment = equip(originalEquipment, slot, choice);
         if (equipment) consider(evaluate({ ...best.combat, equipment }, best.enemy, true));
       }
       yield;
     }
     for (const [candidateFood] of foods.slice(0, 4)) {
-      if (!inTime()) break;
+      if (!inBudget()) break;
       if (candidateFood === best.combat.food) continue;
       consider(evaluate({ ...best.combat, food: candidateFood }, best.enemy, true));
     }
+    return { best, crafted };
+  }
+  for (const initial of first) {
+    exactCandidates.push(initial);
+    if (!inTime()) continue;
+    const { best, crafted } = yield* improve(initial, inTime);
     if (inTime()) exactCandidates.push(...(yield* scan(best.combat)).slice(0, 5));
     else if (best !== initial) exactCandidates.push(best);
     if (craft && crafted && crafted.combat !== best.combat) {
@@ -964,11 +980,19 @@ function* combatTrainingSearch(catalogue, character, skill, remaining, {
     if (!plan) return plan;
     const chosen = enemyKey(plan.enemy);
     const alternatives = [];
+    // The shortlisted loadouts were tuned against other enemies, so tune each against its own enemy as well.
+    const until = performance.now() + COMBAT_TRAINING_ALTERNATIVE_MS;
+    const inBudget = () => performance.now() < until;
+    const usable = row => row && (!craft || replenishRunes || row.preparation);
     for (const row of [...byEnemy.values()].sort(compare)) {
       if (alternatives.length >= COMBAT_TRAINING_ALTERNATIVES) break;
       if (enemyKey(row.enemy) === chosen) continue;
-      const exact = evaluate(row.combat, row.enemy, false, true);
-      if (exact) alternatives.push(exact);
+      const seed = inBudget() && evaluate(row.combat, row.enemy, true);
+      const tuned = seed ? yield* improve(seed, inBudget) : {};
+      const loadout = craft && !replenishRunes ? tuned.crafted : tuned.best;
+      const plans = [row.combat, ...(loadout && loadout.combat !== row.combat ? [loadout.combat] : [])]
+        .map(combat => evaluate(combat, row.enemy, false, true)).filter(usable).sort(compare);
+      if (plans[0]) alternatives.push(plans[0]);
       yield;
     }
     return { ...plan, alternatives: alternatives.sort(compare) };
@@ -987,3 +1011,4 @@ function* combatTrainingSearch(catalogue, character, skill, remaining, {
 }
 
 const COMBAT_TRAINING_ALTERNATIVES = 5;
+const COMBAT_TRAINING_ALTERNATIVE_MS = 2000;
