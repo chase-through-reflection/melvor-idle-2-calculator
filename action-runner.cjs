@@ -111,12 +111,15 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
         const checkpointId = randomUUID();
         // Steps whose progress can't be measured after a restart stay with the game open.
         let keepOpen = !closeGame || step.goal?.type === 'recipes';
+        // Set after reopening: the game may still be running the action from before it closed, without a lease.
+        let carried = false;
         stepAttempts: while (true) {
           const runStep = { step: stepNumber, totalSteps, round, stepKey: step.key, goalType: step.goal?.type };
           let lease = randomUUID();
           let mayOwnAction = false;
           let started = false;
           let offline = false;
+          let closedAt;
           let characterDeadline;
           let latestProgress;
           let stepElapsed = 0;
@@ -155,6 +158,14 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
             saveProgress();
             setStatus(state, { ...runStep, ...timing(), resumeId: checkpointId });
           }
+          // Claim the action the game carried through the restart, without a goal, and stop it.
+          async function stopCarried() {
+            const { key, goal, loadout, ...command } = step;
+            const claim = randomUUID();
+            const result = await sendWithRetry('start', { ...command, minutes: 1, character, characterId, lease: claim });
+            if (result === 'started') await sendWithRetry('stop', { lease: claim });
+            carried = false;
+          }
           // Let the game carry the step on through offline progress, then reopen it shortly before the step ends.
           async function runClosed(left) {
             const { key, ...command } = step;
@@ -182,6 +193,12 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
                 return;
               }
               const bank = Number(reading[1]);
+              if (step.goal.type === 'spent' && bank < still) {
+                // The bank can't cover the rest, and a bank-total goal would count running out as done.
+                keepOpen = true;
+                nextAttempt = { ...step, goal: { ...step.goal, value: still } };
+                return;
+              }
               resumeStep = { ...step, goal: step.goal.type === 'item' ?
                 { type: 'owned', item: step.goal.item, value: bank + still } :
                 { type: 'remaining', item: step.goal.item, value: Math.max(0, bank - still) } };
@@ -204,7 +221,7 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
             mayOwnAction = false;
             offline = true;
             activeSaveHash = undefined;
-            const closedAt = now();
+            closedAt = now();
             const lead = Math.max(reopenLeadMin, left * reopenLeadShare);
             const sleep = Math.min(maxClosed, Math.max(0, left - autosaveWait - lead));
             setStatus('offline', { ...runStep, ...timing(), reopenAt: Date.now() + sleep, closedFor: sleep });
@@ -221,10 +238,12 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
                 error.message : 'bridge-unavailable');
               return 'failed';
             }
+            carried = true;
             if (timeLimit !== undefined) {
               const minutes = Math.ceil((timeLimit - (now() - closedAt) - autosaveWait) / 60000);
               if (minutes <= 0) {
                 // The timed part of the step ran out while the game was closed.
+                if (!step.goal) await stopCarried();
                 nextAttempt = step.goal ? { ...resumeStep, minutes: 1 } : null;
                 return;
               }
@@ -247,10 +266,15 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
                 ...(activeSaveHash && { saveHash: activeSaveHash }) });
               if (result === 'started') {
                 started = ranStep = true;
+                carried = false;
                 break;
               }
               mayOwnAction = false;
-              if (result === 'completed') break;
+              if (result === 'completed') {
+                // Reached offline: the bridge didn't take the action over, so it would otherwise keep running.
+                if (carried) await stopCarried();
+                break;
+              }
               setStatus(result, runStep);
               if (!['character-required', 'character-loading', 'character-mismatch', 'paused'].includes(result)) {
                 if (['materials', 'locked', 'hunting-trap', 'action-in-use',
@@ -332,6 +356,12 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
               }
             }
             if (signal.aborted) {
+              if (offline && closedAt !== undefined) {
+                // Count the time the game has been running the step offline.
+                const closedFor = Math.max(0, Math.round(now() - closedAt));
+                stepElapsed += closedFor;
+                if (latestProgress?.remaining > 0) latestProgress.remaining = Math.max(60000, latestProgress.remaining - closedFor);
+              }
               saveProgress();
               // Cancelled while the game was closed: the action keeps going the next time the game opens.
               setStatus(status.state === 'cancel-unconfirmed' ? 'cancel-unconfirmed' : offline ? 'cancelled-offline' : 'cancelled',

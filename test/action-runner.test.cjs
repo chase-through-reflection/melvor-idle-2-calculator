@@ -448,7 +448,7 @@ test('the managed runtime is staged with the first-party assembly without changi
 });
 
 // A fake game for "close the game during long steps": a clock that waits advance, and a log of bridge calls.
-function closingGame({ inspect, block } = {}) {
+function closingGame({ inspect, block, start } = {}) {
   const game = { clock: 0, calls: [], open: true };
   game.wait = async (ms, _value, { signal } = {}) => {
     signal?.throwIfAborted();
@@ -464,7 +464,7 @@ function closingGame({ inspect, block } = {}) {
     async send(operation, payload) {
       assert(game.open, operation + ' sent while the game was closed');
       game.calls.push({ operation, payload, at: game.clock });
-      if (operation === 'start') return 'started';
+      if (operation === 'start') return start?.(payload, game) ?? 'started';
       if (operation === 'stop') return 'stopped';
       return inspect(payload, game);
     }
@@ -552,4 +552,81 @@ test('the game stays open for short steps, crafting-count goals, and when the op
   assert.equal(await run({ key, minutes: 600, goal: { type: 'recipes', value: 1000 } }, { closeGame: true }), false);
   assert.equal(await run({ key, minutes: 600 }, {}), false);
   assert.equal(await run({ key, minutes: 600 }, { closeGame: true }), true);
+});
+
+test('a goal reached while the game was closed stops the action it carried', async () => {
+  const targets = new Map([['Woodcutting:YewTree', { skill: 'Woodcutting', target: 'MelvorBase:YewTree', items: ['YewLog'] }]]);
+  const game = closingGame({
+    start: payload => payload.goal?.type === 'owned' && payload.goal.value < 1000000000 ? 'completed' : 'started',
+    inspect: ({ lease }, { calls, clock }) => {
+      const start = calls.findLast(row => row.operation === 'start' && row.payload.lease === lease);
+      if (start.payload.goal?.type === 'owned') return 'running:-1:500:1000000000@0';
+      return 'running:-1:' + Math.floor(clock / 6000) + ':1000@' + clock;
+    } });
+  const runner = createActionRunner(game.bridge, targets, { wait: game.wait, now: () => game.clock });
+  runner.start([{ key: 'Woodcutting:YewTree', minutes: 0, goal: { type: 'item', item: 'YewLog', value: 1000 } }],
+    'Player', false, undefined, undefined, { closeGame: true });
+  await turn();
+  const reopened = game.calls.findLastIndex(row => row.operation === 'connect');
+  const after = game.calls.slice(reopened + 1);
+  // The owned goal was already met, so the queue claims the running action without a goal and stops it.
+  assert.deepEqual(after.map(row => row.operation), ['start', 'start', 'stop']);
+  assert.equal(after[1].payload.goal, undefined);
+  assert.deepEqual(after[2].payload, { lease: after[1].payload.lease });
+  assert.equal(runner.status().state, 'completed');
+});
+
+test('a timed step that ran out while the game was closed stops the action it carried', async () => {
+  const game = closingGame({ inspect: (_payload, { clock }) => 'running:' + (3600000 - clock) + '@' + clock });
+  // The machine slept: the game reopens 20 minutes later than planned.
+  const wait = (ms, value, options) => game.wait(ms > 30 * 60000 ? ms + 20 * 60000 : ms, value, options);
+  const runner = createActionRunner(game.bridge, targets, { wait, now: () => game.clock });
+  runner.start([{ key: 'Woodcutting:YewTree', minutes: 60 }], 'Player', false, undefined, undefined, { closeGame: true });
+  await turn();
+  const reopened = game.calls.findLastIndex(row => row.operation === 'connect');
+  const after = game.calls.slice(reopened + 1);
+  assert.deepEqual(after.map(row => row.operation), ['start', 'stop']);
+  assert.equal(after[0].payload.goal, undefined);
+  assert.deepEqual(after[1].payload, { lease: after[0].payload.lease });
+  assert.equal(runner.status().state, 'completed');
+});
+
+test('cancelling while the game is closed saves the time left after the offline stretch', async () => {
+  let disk;
+  const game = closingGame({
+    inspect: (_payload, { clock }) => 'running:' + (3600000 - clock) + '@' + clock,
+    block: ms => ms > 30 * 60000
+  });
+  const runner = createActionRunner(game.bridge, targets, { wait: game.wait, now: () => game.clock,
+    saveCheckpoint: value => { disk = value; } });
+  runner.start([{ key: 'Woodcutting:YewTree', minutes: 60 }], 'Player', false, undefined, undefined, { closeGame: true });
+  await turn();
+  assert.equal(runner.status().state, 'offline');
+  game.clock += 40 * 60000;
+  runner.cancel();
+  await turn();
+  await turn();
+  assert.equal(runner.status().state, 'cancelled-offline');
+  // About 19 minutes are left: 60 minus the minute measured, the autosave wait and 40 minutes closed.
+  assert(disk.step.minutes >= 18 && disk.step.minutes <= 20, 'minutes saved: ' + disk.step.minutes);
+  assert(disk.stepElapsed >= 40 * 60000, 'elapsed saved: ' + disk.stepElapsed);
+});
+
+test('a spending goal larger than the bank keeps the game open', async () => {
+  const targets = new Map([['Firemaking:YewLog', { skill: 'Firemaking', target: 'MelvorBase:YewLog', materials: ['YewLog'] }]]);
+  const game = closingGame({ inspect: ({ lease }, { calls, clock }) => {
+    const start = calls.findLast(row => row.operation === 'start' && row.payload.lease === lease);
+    if (start.payload.goal.type === 'remaining') return 'running:-1:500:0@0'; // only 500 logs in the bank
+    if (start.payload.goal.value < 1000) return 'completed';
+    return 'running:-1:' + Math.floor(clock / 6000) + ':1000@' + clock;
+  } });
+  const runner = createActionRunner(game.bridge, targets, { wait: game.wait, now: () => game.clock });
+  runner.start([{ key: 'Firemaking:YewLog', minutes: 0, goal: { type: 'spent', item: 'YewLog', value: 1000 } }],
+    'Player', false, undefined, undefined, { closeGame: true });
+  await turn();
+  assert(!game.calls.some(row => row.operation === 'close'));
+  const starts = game.calls.filter(row => row.operation === 'start');
+  assert.deepEqual(starts.map(row => row.payload.goal.type), ['spent', 'remaining', 'spent']);
+  assert.equal(starts[2].payload.goal.value, 990);
+  assert.equal(runner.status().state, 'completed');
 });
