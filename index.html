@@ -659,6 +659,15 @@
         <button id="addProductionComparison" type="button" disabled>加入对比</button>
         <input id="productionComparisonItems" type="hidden" value="[]">
       </div>
+      <div id="productionBankField">
+        <p class="muted">不使用仓库库存时，下列物品仍从仓库取用。</p>
+        <div class="inputs">
+          <label>仓库取用物品<input id="productionBankItem" data-suggestions="items" placeholder="输入物品名称或 ID" autocomplete="off"></label>
+          <button id="addProductionBankItem" type="button">加入取用名单</button>
+          <input id="productionBankItems" type="hidden" value="[]">
+        </div>
+        <div id="productionBankList" class="kept-drop-list"></div>
+      </div>
       <p class="status muted" role="status" id="productionStatus">选择角色存档后可估算连锁产线。</p>
       <p class="muted">以一个角色依次完成各步骤估算。仓库原料按售价扣除，副产物按出售设置计入收益。按可持续加成估算。</p>
     </form>

@@ -2,7 +2,7 @@ const preferenceFields = [
   'hours', 'metric', 'sell', 'sellFishingSpecial', 'includeRiskyThieving', 'filter', 'search', 'item', 'quantity', 'action',
   'shopScope', 'shopPurchaseFilter', 'shopSearch', 'shopShortages', 'shopUpgradesReady', 'shopLayout', 'questChoice',
   'productionTarget', 'productionFocus', 'productionMode', 'productionHours', 'productionQuantity', 'productionReserve',
-  'productionStock', 'productionSellByproducts', 'productionComparisonItems',
+  'productionStock', 'productionSellByproducts', 'productionComparisonItems', 'productionBankItems',
   'statisticsSearch', 'itemLookupSort',
   'xpIgnoreStock',
   'queueDraft', 'queueLibrary', 'queueName', 'queueRepeat', 'queueSkill', 'queueCategory', 'queueQuestActions',

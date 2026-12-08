@@ -108,7 +108,7 @@ function independentProductionBatches(sources, missing, costOf) {
 
 function planProduction(catalog, profile, index, target, hours, useStock, evaluateCycle,
   { preview = false, items, sellByproducts = false, keptItems = new Set(), sellFishingSpecial = true,
-    targetQuantity, reservePercent = 0, shopping, allowPurchases = true, focus = 'gp' } = {}) {
+    targetQuantity, reservePercent = 0, shopping, allowPurchases = true, focus = 'gp', bankItems = [] } = {}) {
   const byQuantity = targetQuantity != null || Boolean(shopping);
   // 'gp' ranks by net GP; 'xp' by total chain XP; 'xp:<Skill>' by that skill's XP only.
   const xpFocus = typeof focus === 'string' && focus.startsWith('xp');
@@ -143,8 +143,11 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
   const fishingSpecials = sellFishingSpecial ? new Set() : new Set(catalog.actions.flatMap(action =>
     action.kind === 'Fishing' ? (action.special ?? []).map(([id]) => id) : []));
   const canSell = id => sellByproducts && !profile.keep?.includes(id) && !keptItems.has(id) && !fishingSpecials.has(id);
-  const initial = new Map(useStock ? Object.entries(profile.stock ?? {})
-    .filter(([id, count]) => Number.isFinite(count) && count > 0 && !profile.keep?.includes(id)) : []);
+  // With bank stock off, items on the "take from bank" list are still drawn from the bank.
+  const bankOnly = new Set(bankItems);
+  const initial = new Map(useStock || bankOnly.size ? Object.entries(profile.stock ?? {})
+    .filter(([id, count]) => (useStock || bankOnly.has(id)) && Number.isFinite(count) && count > 0 &&
+      !profile.keep?.includes(id)) : []);
   function newState() {
     return { seconds: 0, made: new Map(), supplied: new Map(), bank: new Map(initial), bankUsed: new Map(),
       wallet: new Map(Object.entries(profile.currencies ?? {})), direct: 0, goldCost: 0, bankCost: 0, externalCost: 0, steps: [] };
@@ -584,6 +587,58 @@ function initProduction(catalog) {
     if (productionView.index.producers.has(target.value)) setProductionComparison([...productionComparisonItems(), target.value]);
   });
   byId('clearProductionComparison').addEventListener('click', () => setProductionComparison([]));
+  const bankItem = byId('productionBankItem');
+  bankItem.addEventListener('input', () => bankItem.setCustomValidity(''));
+  bankItem.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.defaultPrevented) {
+      event.preventDefault();
+      addProductionBankItem();
+    }
+  });
+  byId('addProductionBankItem').addEventListener('click', addProductionBankItem);
+}
+
+function productionBankItems() {
+  try {
+    const saved = JSON.parse(byId('productionBankItems').value);
+    return Array.isArray(saved) ? [...new Set(saved)].filter(id => productionView.catalog.items[id]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function setProductionBankItems(items) {
+  byId('productionBankItems').value = JSON.stringify([...new Set(items)]);
+  productionView.detail = undefined;
+  renderProduction();
+  queuePreferences();
+}
+
+function addProductionBankItem() {
+  const input = byId('productionBankItem');
+  const id = findItem(input.value);
+  if (!id) {
+    input.setCustomValidity(t('请选择有效物品。'));
+    input.reportValidity();
+    return;
+  }
+  input.value = '';
+  setProductionBankItems([...productionBankItems(), id]);
+  input.focus();
+}
+
+function renderProductionBankItems() {
+  const items = productionBankItems();
+  byId('productionBankList').replaceChildren(...items.map(id => {
+    const name = gameName(productionView.catalog.items[id]) ?? t('未知物品');
+    const count = profile?.stock?.[id];
+    const button = create('button', name + (Number.isFinite(count) ? ' (' + fullNumber(count) + ')' : '') + ' ×');
+    button.type = 'button';
+    button.title = t('不再从仓库取用 {item}', { item: name });
+    button.setAttribute('aria-label', button.title);
+    button.addEventListener('click', () => setProductionBankItems(productionBankItems().filter(item => item !== id)));
+    return button;
+  }));
 }
 
 function productionComparisonItems() {
@@ -655,6 +710,8 @@ function renderProduction() {
   byId('productionHoursField').hidden = hours.disabled = byQuantity;
   byId('productionQuantityField').hidden = quantity.disabled = !byQuantity;
   byId('productionReserveField').hidden = reserve.disabled = !byQuantity;
+  byId('productionBankField').hidden = byId('productionStock').checked;
+  renderProductionBankItems();
   const detail = byId('productionDetail');
   const target = byId('productionTarget').value;
   const comparisonItems = productionComparisonItems();
@@ -676,11 +733,12 @@ function renderProduction() {
   const useStock = byId('productionStock').checked;
   const focus = productionFocus();
   const xpFocus = focus.startsWith('xp');
-  const saleOptions = { sellByproducts: byId('productionSellByproducts').checked, keptItems: keptDrops, focus,
+  const bankItems = useStock ? [] : productionBankItems();
+  const saleOptions = { sellByproducts: byId('productionSellByproducts').checked, keptItems: keptDrops, focus, bankItems,
     targetQuantity: byQuantity ? quantity.valueAsNumber : undefined, reservePercent: byQuantity ? reserve.valueAsNumber : 0 };
   const { date, name, combat, ...planningProfile } = profile;
   const autoKey = !target && !byQuantity ? JSON.stringify([
-    planningProfile, hours.valueAsNumber, useStock, saleOptions.sellByproducts, [...keptDrops].sort(), focus
+    planningProfile, hours.valueAsNumber, useStock, saleOptions.sellByproducts, [...keptDrops].sort(), focus, bankItems
   ]) : null;
   const matches = autoKey && productionView.auto?.key === autoKey;
   const plans = matches ? productionView.auto.plans :
