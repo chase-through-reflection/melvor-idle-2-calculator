@@ -235,8 +235,28 @@ function combatCardPlans(character, selected, goals) {
   return matches;
 }
 
+// Times within this share of each other count as a tie, decided by food eaten, then by damage taken.
+const COMBAT_TRAINING_TIE = 0.001;
+
+function sameTrainingTime(a, b) {
+  return Math.abs(a - b) <= Math.max(a, b) * COMBAT_TRAINING_TIE;
+}
+
+function combatTrainingUpkeep(a, b) {
+  for (const key of ['foodPerHour', 'damageTakenPerHour']) {
+    const x = a[key];
+    const y = b[key];
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return 0;
+    // Ignore differences too small to matter, so a crafted piece must actually save food.
+    if (Math.abs(x - y) > Math.max(x, y) * 0.01) return x - y;
+  }
+  return 0;
+}
+
 function compareCombatTraining(a, b) {
-  if (a.goalHours != null && b.goalHours != null) return a.goalHours - b.goalHours;
+  if (a.goalHours != null && b.goalHours != null) {
+    return sameTrainingTime(a.goalHours, b.goalHours) ? combatTrainingUpkeep(a, b) : a.goalHours - b.goalHours;
+  }
   if (a.goalHours != null) return -1;
   if (b.goalHours != null) return 1;
   const xp = b.xp - a.xp;
@@ -261,7 +281,9 @@ function stableCombatTraining(candidate, previous) {
   if (!candidate) return previous;
   // On a save refresh, keep a still-valid plan when improvement is below the forecast's precision.
   if (candidate.goalHours != null && previous.goalHours != null) {
-    return candidate.goalHours < previous.goalHours * 0.99 ? candidate : previous;
+    if (candidate.goalHours < previous.goalHours * 0.99) return candidate;
+    return sameTrainingTime(candidate.goalHours, previous.goalHours) && combatTrainingUpkeep(candidate, previous) < 0
+      ? candidate : previous;
   }
   if (candidate.goalHours == null && previous.goalHours == null) {
     return candidate.xp > previous.xp * 1.01 ? candidate : previous;
@@ -766,7 +788,13 @@ function* combatTrainingSearch(catalogue, character, skill, remaining, {
     const missingRunes = replenishRunes ? estimate.costs.filter(cost => rules[cost.id]?.kind === 'rune')
       .map(({ id, quantity }) => ({ id, quantity: Math.max(0, Math.ceil(quantity) - (actualStock[id] ?? 0)) }))
       .filter(row => row.quantity > 0) : [];
-    return { enemy, combat, estimate, xp, perHour: xp / hours, preparation, goalHours, projectedHours, missingRunes };
+    const first = estimate.phases[0]?.attributes;
+    const foodPerHour = estimate.activeHours > 0 ? estimate.costs.reduce((sum, cost) =>
+      rules[cost.id]?.kind === 'food' ? sum + cost.quantity : sum, 0) / estimate.activeHours : null;
+    const damageTakenPerHour = first?.enemy && first.perHour > 0
+      ? first.enemy.damagePerTurn * first.enemy.turnsPerKill * first.perHour : 0;
+    return { enemy, combat, estimate, xp, perHour: xp / hours, preparation, goalHours, projectedHours, missingRunes,
+      foodPerHour, damageTakenPerHour };
   }
 
   function reevaluatePrevious() {
