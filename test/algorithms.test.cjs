@@ -284,6 +284,32 @@ test('time-based production queues use whole-minute timers within the requested 
   }), [{ key: 'mine', minutes: 1 }, { key: 'smelt', minutes: 1 }]);
 });
 
+test('quantity production queues budget whole crafts once per producing step and within the target', () => {
+  // productionQueueSteps needs the page's queue helpers, so it runs in a sandbox with stand-ins for them.
+  const context = { console, actionQueue: { targets: new Map() }, maxQueueSteps: 40, maxQueueMinutes: 1440,
+    queueGoalItems: (type, target) => target?.items ?? [], recipeGoalAvailable: () => false };
+  require('node:vm').runInNewContext(require('node:fs').readFileSync(require.resolve('../production.js'), 'utf8') +
+    '\n;globalThis.productionQueueSteps = productionQueueSteps;', context);
+  const step = (key, cycles, output, used = []) => {
+    context.actionQueue.targets.set(key, { items: [output[0]] });
+    return { action: { id: key }, seconds: 60, cycles, output: [{ id: output[0], quantity: output[1] }],
+      used: used.map(([id, quantity]) => ({ id, quantity })) };
+  };
+  const goals = steps => steps.map(({ key, goal }) => [key, goal.value]);
+
+  // One sword with a 50% doubling chance: one craft is enough, so the chain needs one bar, not two.
+  assert.deepEqual(goals(context.productionQueueSteps({ item: 'sword', targetQuantity: 1, steps: [
+    step('mine', 1, ['ore', 1]), step('smelt', 1, ['bar', 1], [['ore', 1]]), step('smith', 1, ['sword', 1.5], [['bar', 1]])
+  ] })), [['mine', 1], ['smelt', 1], ['smith', 1]]);
+
+  // Two thread → cloth batches: each thread step covers its own cloth step's rounding, not both.
+  const third = 4 / 3;
+  assert.deepEqual(goals(context.productionQueueSteps({ item: 'cloth', targetQuantity: 4, steps: [
+    step('spin1', third, ['thread', 2], [['fiber', third]]), step('weave1', third, ['cloth', 2], [['thread', third]]),
+    step('spin2', third, ['thread', 2], [['fiber', third]]), step('weave2', third, ['cloth', 2], [['thread', third]])
+  ] })), [['spin1', 3], ['weave1', 2], ['spin2', 3], ['weave2', 2]]);
+});
+
 test('quantity buffers use the selected product rather than random byproducts or skill type', () => {
   const fish = { ...recipe, skill: 'Fishing', kind: 'Fishing', minSeconds: 3, maxSeconds: 3,
     costs: [], rewards: [], fishChance: 1, fish: [['ore', 1, 1, 1, 1]], special: [['byproduct', 1, 0.1]] };
