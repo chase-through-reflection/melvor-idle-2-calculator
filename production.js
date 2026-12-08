@@ -90,8 +90,14 @@ function independentProductionBatches(sources, missing, costOf) {
 
 function planProduction(catalog, profile, index, target, hours, useStock, evaluateCycle,
   { preview = false, items, sellByproducts = false, keptItems = new Set(), sellFishingSpecial = true,
-    targetQuantity, reservePercent = 0, shopping, allowPurchases = true } = {}) {
+    targetQuantity, reservePercent = 0, shopping, allowPurchases = true, focus = 'gp' } = {}) {
   const byQuantity = targetQuantity != null || Boolean(shopping);
+  // 'gp' ranks by net GP; 'xp' by total chain XP; 'xp:<Skill>' by that skill's XP only.
+  const xpFocus = typeof focus === 'string' && focus.startsWith('xp');
+  const xpFocusSkill = xpFocus && focus.startsWith('xp:') ? focus.slice(3) : null;
+  const focusXp = steps => steps.reduce((sum, step) =>
+    sum + (!xpFocusSkill || step.action?.skill === xpFocusSkill ? step.xp ?? 0 : 0), 0);
+  const focusValue = plan => productionFocusValue(plan, focus);
   if (target && !index.producers.has(target)) return [];
   if (!shopping && (byQuantity ? !Number.isSafeInteger(targetQuantity) || targetQuantity < 1 || (!target && !items) :
     !Number.isFinite(hours) || hours <= 0)) return [];
@@ -347,6 +353,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
     if (!byQuantity && !(output > 0) && !sacrificed) return null;
     let result;
     let bestNet = -Infinity;
+    let bestValue = -Infinity;
     let bestCycles;
     const fastest = { rate: null, alternatives: false };
     function search(strategy) {
@@ -361,9 +368,12 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
         if (!fits) return false;
         const net = (state.made.get(item) ?? 0) * price(item) + state.direct - state.goldCost -
           state.bankCost - state.externalCost + (sellByproducts ? saleValue(state, item) : 0);
-        if (net > bestNet || (net === bestNet && state.seconds < result.seconds)) {
+        const value = xpFocus ? focusXp(state.steps) : net;
+        if (value > bestValue || (value === bestValue &&
+          (net > bestNet || (net === bestNet && state.seconds < result.seconds)))) {
           result = state;
           bestNet = net;
+          bestValue = value;
           bestCycles = cycles;
         }
         return true;
@@ -433,9 +443,11 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
       }
     }
     const elapsedHours = byQuantity ? result.seconds / 3600 : Math.max(hours, result.seconds / 3600);
+    const xp = focusXp(result.steps);
     return { item, quantity, targetQuantity, reservePercent, budgetSeconds: byQuantity ? null : budget,
-      sales, byproducts, byproductSales, materials, net, sacrifice,
-      netPerHour: elapsedHours > 0 ? net / elapsedHours : null, seconds: result.seconds,
+      sales, byproducts, byproductSales, materials, net, sacrifice, xp, focus,
+      netPerHour: elapsedHours > 0 ? net / elapsedHours : null, xpPerHour: elapsedHours > 0 ? xp / elapsedHours : null,
+      seconds: result.seconds,
       direct: result.direct, goldCost: result.goldCost, steps: result.steps, bankUsed: result.bankUsed, externalCost: result.externalCost, preview };
   }
   if (shopping) {
@@ -466,11 +478,20 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
     for (const action of byQuantity ? [] : index.producers.get(item) ?? []) {
       if (action.kind === 'ShopPurchase') continue;
       const plan = solve(item, action);
-      if (plan && (!best || plan.net > best.net || (plan.net === best.net && plan.seconds < best.seconds))) best = plan;
+      if (plan && (!best || focusValue(plan) > focusValue(best) || (focusValue(plan) === focusValue(best) &&
+        (plan.net > best.net || (plan.net === best.net && plan.seconds < best.seconds))))) best = plan;
     }
     if (best || target || items) results.push(best ?? { item });
   }
-  return results.sort((a, b) => (b.net ?? -Infinity) - (a.net ?? -Infinity) || Number(b.item === target) - Number(a.item === target));
+  return results.sort((a, b) => focusValue(b) - focusValue(a) || (b.net ?? -Infinity) - (a.net ?? -Infinity) ||
+    Number(b.item === target) - Number(a.item === target));
+}
+
+// What a plan is ranked by: net GP, or (XP focus) the focused XP per elapsed hour.
+function productionFocusValue(plan, focus = 'gp') {
+  if (!plan?.steps) return -Infinity;
+  if (typeof focus === 'string' && focus.startsWith('xp')) return plan.xpPerHour ?? plan.xp ?? -Infinity;
+  return plan.net ?? -Infinity;
 }
 
 function compareProduction(catalog, profile, index, items, hours, useStock, evaluateCycle, existing = [], saleOptions = {}) {
@@ -484,12 +505,15 @@ function compareProduction(catalog, profile, index, items, hours, useStock, eval
     { ...saleOptions, items: remaining, preview: true });
   for (const plan of previews) if (plan.steps) plans.set(plan.item, plan);
   const status = plan => !plan.steps ? 2 : plan.preview ? 1 : 0;
+  const xpFocus = saleOptions.focus?.startsWith?.('xp');
   return unique.map(item => plans.get(item) ?? { item }).sort((a, b) =>
-    status(a) - status(b) || (saleOptions.targetQuantity != null ? (a.seconds ?? Infinity) - (b.seconds ?? Infinity) : 0) ||
+    status(a) - status(b) ||
+    (xpFocus ? productionFocusValue(b, saleOptions.focus) - productionFocusValue(a, saleOptions.focus) : 0) ||
+    (saleOptions.targetQuantity != null ? (a.seconds ?? Infinity) - (b.seconds ?? Infinity) : 0) ||
     (b.net ?? -Infinity) - (a.net ?? -Infinity));
 }
 
-if (typeof module !== 'undefined') module.exports = { indexProduction, planProduction, compareProduction, productionTimedQueueSteps };
+if (typeof module !== 'undefined') module.exports = { indexProduction, planProduction, compareProduction, productionTimedQueueSteps, productionFocusValue };
 
 let productionView;
 
@@ -514,7 +538,11 @@ function initProduction(catalog) {
   });
   input.addEventListener('blur', () => syncProductionTarget(target.value));
   byId('productionOptions').addEventListener('submit', event => event.preventDefault());
-  for (const id of ['productionMode', 'productionHours', 'productionQuantity', 'productionReserve',
+  productionView.focusSkills = [...new Set([...productionView.index.producers.values()].flat()
+    .filter(action => action.skill && action.baseXp > 0).map(action => action.skill))];
+  byId('productionFocus').append(...productionView.focusSkills.map(skill => new Option(skill, 'xp:' + skill)));
+  localizeProductionFocus();
+  for (const id of ['productionFocus', 'productionMode', 'productionHours', 'productionQuantity', 'productionReserve',
     'productionStock', 'productionSellByproducts']) byId(id).addEventListener('input', () => {
     productionView.detail = undefined;
     renderProduction();
@@ -566,6 +594,25 @@ function localizeProduction() {
       ...Object.values(item?.names ?? {}), traditionalText(item?.names?.zh ?? item?.name)] };
   })));
   syncProductionTarget(byId('productionTarget').value);
+  localizeProductionFocus();
+}
+
+function localizeProductionFocus() {
+  const focus = byId('productionFocus');
+  const skillOptions = [...focus.options].filter(option => option.value.startsWith('xp:'));
+  for (const option of skillOptions) {
+    option.textContent = t('{skill} XP', { skill: skillName(option.value.slice(3), productionView.catalog.xpSkills ?? {}) });
+  }
+  skillOptions.sort((a, b) => a.textContent.localeCompare(b.textContent, uiLocale()));
+  focus.append(...skillOptions);
+}
+
+function productionFocus() {
+  return byId('productionFocus')?.value || 'gp';
+}
+
+function productionFocusLabel(plan) {
+  return plan.focus?.startsWith('xp') ? formatXp(plan.xp ?? 0) + ' XP' : formatGp(plan.net);
 }
 
 function renderProduction() {
@@ -598,11 +645,13 @@ function renderProduction() {
   }
   const { catalog, index } = productionView;
   const useStock = byId('productionStock').checked;
-  const saleOptions = { sellByproducts: byId('productionSellByproducts').checked, keptItems: keptDrops,
+  const focus = productionFocus();
+  const xpFocus = focus.startsWith('xp');
+  const saleOptions = { sellByproducts: byId('productionSellByproducts').checked, keptItems: keptDrops, focus,
     targetQuantity: byQuantity ? quantity.valueAsNumber : undefined, reservePercent: byQuantity ? reserve.valueAsNumber : 0 };
   const { date, name, combat, ...planningProfile } = profile;
   const autoKey = !target && !byQuantity ? JSON.stringify([
-    planningProfile, hours.valueAsNumber, useStock, saleOptions.sellByproducts, [...keptDrops].sort()
+    planningProfile, hours.valueAsNumber, useStock, saleOptions.sellByproducts, [...keptDrops].sort(), focus
   ]) : null;
   const matches = autoKey && productionView.auto?.key === autoKey;
   const plans = matches ? productionView.auto.plans :
@@ -625,14 +674,22 @@ function renderProduction() {
   status.hidden = !status.textContent;
   results.hidden = !selected;
   if (selected) {
-    byId('productionHeading').textContent = t(selected.preview ? '目标产线 · 条件预估' : target ? '目标物品产线' : '已比较产线中的最高收益');
+    byId('productionHeading').textContent = t(selected.preview ? '目标产线 · 条件预估' : target ? '目标物品产线' : xpFocus ? '已比较产线中的最高 XP' : '已比较产线中的最高收益');
     byId('productionWinner').textContent = gameName(catalog.items[selected.item]);
     const totalXp = selected.steps.reduce((sum, step) => sum + (step.xp ?? 0), 0);
+    const timed = selected.seconds > 0 && selected.steps.every(step => step.seconds != null);
+    const focusSkill = focus.startsWith('xp:') ? focus.slice(3) : null;
+    const xpMetrics = !xpFocus ? [] : [
+      [focusSkill ? t('预计可获 {skill} XP', { skill: skillName(focusSkill, catalog.xpSkills ?? {}) }) : '预计可获 XP', formatXp(selected.xp ?? 0)],
+      ...(focusSkill && timed ? [[t('{skill} XP／小时', { skill: skillName(focusSkill, catalog.xpSkills ?? {}) }),
+        formatXp((selected.xp ?? 0) * 3600 / selected.seconds)]] : [])
+    ];
     byId('productionMetrics').replaceChildren(...[
+      ...xpMetrics,
       ['预计净收益', formatGp(selected.net)], ['净 GP/小时', selected.netPerHour == null ? '—' : fullNumber(selected.netPerHour)],
       [selected.sacrifice ? '预计献祭数量' : '预计数量', decimals.format(selected.quantity)],
       ['产线耗时', formatDuration(selected.seconds / 3600)],
-      ...(totalXp > 0 && selected.seconds > 0 && selected.steps.every(step => step.seconds != null)
+      ...(totalXp > 0 && timed
         ? [['产线总 XP／小时', formatXp(totalXp * 3600 / selected.seconds)]] : [])
     ].map(([label, value]) => {
       const metric = create('div', t(label));
@@ -646,15 +703,15 @@ function renderProduction() {
     }));
   }
   const options = byId('productionPlan');
-  options.replaceChildren(...detailPlans.map(({ item, net, preview }) => new Option(
-    [gameName(catalog.items[item]), formatGp(net), preview && t('条件预估')].filter(Boolean).join(' · '), item)));
+  options.replaceChildren(...detailPlans.map(plan => new Option(
+    [gameName(catalog.items[plan.item]), productionFocusLabel(plan), plan.preview && t('条件预估')].filter(Boolean).join(' · '), plan.item)));
   options.value = active?.item ?? '';
   byId('productionAlternatives').hidden = detailPlans.length < 2 && (Boolean(selected) || !detailPlans.length);
-  renderProductionComparison(compared, true, byQuantity);
+  renderProductionComparison(compared, true, byQuantity, xpFocus);
   renderProductionDetail(active);
 }
 
-function renderProductionComparison(plans, canCalculate, byQuantity) {
+function renderProductionComparison(plans, canCalculate, byQuantity, xpFocus = false) {
   const hint = byId('productionComparisonHint');
   hint.hidden = plans.length >= 2;
   const best = plans.length >= 2 ? plans.find(plan => plan.steps && !plan.preview) : undefined;
@@ -663,12 +720,13 @@ function renderProductionComparison(plans, canCalculate, byQuantity) {
     const name = productionTargetName(plan.item);
     const item = create('th', name);
     item.scope = 'row';
-    if (plan === best) item.append(create('small', t(byQuantity ? '可执行方案中耗时最短' : '可执行方案中收益最高'), 'production-compare-best'));
+    if (plan === best) item.append(create('small', t(xpFocus ? '可执行方案中 XP 最高' : byQuantity ? '可执行方案中耗时最短' : '可执行方案中收益最高'), 'production-compare-best'));
     const hasPlan = Boolean(plan.steps);
     const state = hasPlan ? (plan.preview ? '条件预估' : '当前可执行') : (canCalculate ? '暂无完整预估' : '待计算');
     row.append(item, create('td', [t(state), plan.sacrifice && t('献祭砧台')].filter(Boolean).join(' · '),
       plan.preview ? 'production-restriction' : undefined),
       ...[hasPlan ? decimals.format(plan.quantity) : '—', hasPlan ? formatDuration(plan.seconds / 3600) : '—',
+        hasPlan && plan.xp != null && plan.seconds > 0 ? formatXp(plan.xp * 3600 / plan.seconds) : '—',
         hasPlan && plan.netPerHour != null ? fullNumber(plan.netPerHour) : '—', hasPlan ? formatGp(plan.net) : '—']
         .map(value => create('td', value)));
     const actions = create('td');
