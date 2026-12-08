@@ -4,6 +4,7 @@ function indexProduction(catalog) {
   const producers = new Map();
   const products = new Map();
   const externalSources = new Map();
+  const bonusDrops = new Map();
   const actions = new Map([...catalog.actions, ...(catalog.xpActions ?? []), ...(catalog.itemUpgrades ?? []), ...(catalog.productionPurchases ?? [])]
     .map(action => [action.id, action]));
   for (const action of actions.values()) {
@@ -24,13 +25,30 @@ function indexProduction(catalog) {
       }
       if (!producers.has(id)) producers.set(id, []);
       producers.get(id).push(action);
+      // Random extras (special catches, junk, per-hit drops, events) are not what the action is for.
+      if ((action.special ?? []).some(([item]) => item === id) || action.junk === id ||
+        (action.hitRewards ?? []).some(([item]) => item === id) || (action.events ?? []).some(event => event.item === id)) {
+        if (!bonusDrops.has(id)) bonusDrops.set(id, new Set());
+        bonusDrops.get(id).add(action.id);
+      }
       const main = action.costs[0]?.[0];
       if (!main) continue;
       if (!products.has(main)) products.set(main, new Set());
       products.get(main).add(id);
     }
   }
-  return { producers, products, externalSources };
+  return { producers, products, externalSources, bonusDrops };
+}
+
+function isBonusDrop(index, id, action) {
+  return Boolean(index.bonusDrops?.get(id)?.has(action.id));
+}
+
+// Ingredient sources: use a random bonus drop only when the item has no regular recipe.
+function ingredientSources(index, id) {
+  const all = index.producers.get(id) ?? [];
+  const regular = all.filter(action => !isBonusDrop(index, id, action));
+  return regular.length ? regular : all;
 }
 
 function productionFamily(index, target) {
@@ -165,7 +183,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
         bestCost = cost;
       }
     }
-    for (const action of index.producers.get(id) ?? []) {
+    for (const action of ingredientSources(index, id)) {
       const model = modelFor(action);
       const quantity = model?.output.get(id);
       const amount = strategy.quantityMix && model?.randomItems.has(id) ? quantity / (1 + reservePercent / 100) : quantity;
@@ -473,18 +491,29 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
   const targets = items ?? (target ? (preview || byQuantity ? [target] : productionFamily(index, target)) : [...index.producers]
     .filter(([, actions]) => actions.some(action => action.costs.length)).map(([id]) => id));
   const results = [];
+  const autoRanking = !target && !items;
   for (const item of targets) {
     let best = byQuantity ? solve(item) : null;
     for (const action of byQuantity ? [] : index.producers.get(item) ?? []) {
       if (action.kind === 'ShopPurchase') continue;
+      if (autoRanking && (!action.costs?.length || isBonusDrop(index, item, action))) continue;
       const plan = solve(item, action);
       if (plan && (!best || focusValue(plan) > focusValue(best) || (focusValue(plan) === focusValue(best) &&
         (plan.net > best.net || (plan.net === best.net && plan.seconds < best.seconds))))) best = plan;
     }
     if (best || target || items) results.push(best ?? { item });
   }
-  return results.sort((a, b) => focusValue(b) - focusValue(a) || (b.net ?? -Infinity) - (a.net ?? -Infinity) ||
+  results.sort((a, b) => focusValue(b) - focusValue(a) || (b.net ?? -Infinity) - (a.net ?? -Infinity) ||
     Number(b.item === target) - Number(a.item === target));
+  if (!autoRanking) return results;
+  const finals = new Set();
+  return results.filter(plan => {
+    const action = plan.steps?.at(-1)?.action?.id;
+    if (!action) return true;
+    if (finals.has(action)) return false;
+    finals.add(action);
+    return true;
+  });
 }
 
 // What a plan is ranked by: net GP, or (XP focus) the focused XP per elapsed hour.
