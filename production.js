@@ -781,16 +781,33 @@ function productionQueueSteps(plan) {
   const consumedTarget = plan.steps.reduce((total, step) => total + step.used.reduce((used, row) =>
     used + (!row.currency && row.id === plan.item ? row.quantity : 0), 0), 0);
   let remaining = plan.targetQuantity + Math.ceil(consumedTarget);
+  const roundUp = value => Math.ceil(value - Math.abs(value) * Number.EPSILON * 4);
+  const productsAt = plan.steps.map((step, index) => {
+    const needed = new Set(plan.steps.slice(index + 1).flatMap(next => next.used.map(row => row.id)));
+    for (const id of plan.shoppingTargets ?? [plan.item]) needed.add(id);
+    return step.output.filter(row => needed.has(row.id));
+  });
+  // The plan counts average (fractional) crafts, but the game runs whole ones, so a step can use up to one craft's
+  // inputs more than planned. Walk back from the last step and carry that extra up to the steps that supply it.
+  const extra = new Map();
+  for (let index = plan.steps.length - 1; index >= 0; index--) {
+    const step = plan.steps[index];
+    const product = productsAt[index].length === 1 ? productsAt[index][0] : null;
+    if (!product || !(step.cycles > 0) || !(product.quantity > 0)) continue;
+    const goal = roundUp(product.quantity + (extra.get(product.id) ?? 0));
+    const cycles = roundUp(goal / (product.quantity / step.cycles));
+    for (const row of step.used) {
+      if (!row.currency) extra.set(row.id, (extra.get(row.id) ?? 0) + Math.max(0, row.quantity * cycles / step.cycles - row.quantity));
+    }
+  }
   return plan.steps.flatMap((step, index) => {
     const key = step.action?.id;
     const target = actionQueue.targets.get(key);
     const minutes = Math.ceil(step.seconds / 60);
-    const needed = new Set(plan.steps.slice(index + 1).flatMap(next => next.used.map(row => row.id)));
-    for (const id of plan.shoppingTargets ?? [plan.item]) needed.add(id);
-    const products = step.output.filter(row => needed.has(row.id));
+    const products = productsAt[index];
     if (products.length === 1 && queueGoalItems('item', target).includes(products[0].id)) {
       const { id, quantity } = products[0];
-      let value = Math.ceil(quantity - Math.abs(quantity) * Number.EPSILON * 4);
+      let value = roundUp(quantity + (extra.get(id) ?? 0));
       if (id === plan.item) {
         value = Math.min(remaining, value);
         remaining -= value;
@@ -799,14 +816,17 @@ function productionQueueSteps(plan) {
       if (plan.shoppingDemand?.has(id)) {
         const laterUse = plan.steps.slice(index + 1).reduce((total, next) => total +
           next.used.filter(row => !row.currency && row.id === id).reduce((sum, row) => sum + row.quantity, 0), 0);
-        value = Math.min(value, Math.ceil(plan.shoppingDemand.get(id) + laterUse));
+        value = Math.min(value, Math.ceil(plan.shoppingDemand.get(id) + laterUse + (extra.get(id) ?? 0)));
       }
       return [{ key, minutes: 0, goal: { type: 'item', item: id, value } }];
     }
     const output = products.find(row => row.id === plan.item);
     if (output) remaining = Math.max(0, remaining - Math.floor(output.quantity));
     if (recipeGoalAvailable(target) && Number.isInteger(step.cycles)) {
-      return [{ key, minutes: 0, goal: { type: 'recipes', value: step.cycles } }];
+      const product = products.length === 1 ? products[0] : null;
+      const more = product?.quantity > 0 ? extra.get(product.id) ?? 0 : 0;
+      const cycles = more > 0 ? Math.max(step.cycles, roundUp(step.cycles * (product.quantity + more) / product.quantity)) : step.cycles;
+      return [{ key, minutes: 0, goal: { type: 'recipes', value: cycles } }];
     }
     if (!(minutes > 0) || minutes > maxQueueSteps * maxQueueMinutes) return [{ key, minutes: NaN }];
     return Array.from({ length: Math.ceil(minutes / maxQueueMinutes) }, (_, part) =>
