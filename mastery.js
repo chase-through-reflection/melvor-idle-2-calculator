@@ -101,7 +101,8 @@ function masteryCandidates(task, skill) {
     case 'CookRecipe':
       return actions.filter(action => target.recipe ? action.recipe === target.recipe : action.subcategory === target.subcategory);
     case 'ArtisanCreateRecipe': case 'ArtisanCompleteStep':
-      return actions.filter(action => (!target.category || action.category === target.category) &&
+      return actions.filter(action => (!target.recipe || action.recipe === target.recipe) &&
+        (!target.category || action.category === target.category) &&
         (!target.subcategory || action.subcategory === target.subcategory));
     case 'ArtisanCreateRecipeGoalCategory':
       return actions.filter(action => action.goalCategories?.includes(target.goalCategory));
@@ -142,7 +143,13 @@ function masteryFinalSteps(task, skill, action, model, remaining) {
     if (main) return [{ key, minutes: 0, goal: { type: 'item', item: main.id, value: Math.ceil(attempts * main.quantity * MASTERY_MARGIN) } }];
     return masterySplitMinutes(key, model.durationForCycles(attempts));
   };
-  if (kind === 'gather') return { attempts: remaining, steps: estimated(remaining) };
+  if (kind === 'gather') {
+    // Mining tasks count broken rocks, but each cycle is one hit.
+    const attempts = task.kind === 'MiningMineRock' ?
+      (model.mining?.breakRate > 0 ? Math.ceil(remaining / model.mining.breakRate) : NaN) : remaining;
+    if (!Number.isFinite(attempts)) return null;
+    return { attempts, steps: estimated(attempts) };
+  }
   if (kind === 'make' || kind === 'steps') {
     const outputItem = action.rewards?.[0]?.[0];
     if (kind === 'make' && task.target?.outputQuantity) {
@@ -152,7 +159,9 @@ function masteryFinalSteps(task, skill, action, model, remaining) {
       return { attempts, steps: items.includes(outputItem) ?
         [{ key, minutes: 0, goal: { type: 'item', item: outputItem, value: remaining } }] : estimated(attempts) };
     }
-    const recipes = kind === 'steps' ? Math.ceil(remaining / Math.max(1, action.steps ?? 1)) : remaining;
+    // Use the step count after modifiers such as FlatSteps.
+    const steps = model.craftingSteps?.steps ?? action.steps ?? 1;
+    const recipes = kind === 'steps' ? Math.ceil(remaining / Math.max(1, steps)) : remaining;
     const attempts = Math.ceil(recipes / success);
     return { attempts, steps: recipeGoalAvailable(target) ?
       [{ key, minutes: 0, goal: { type: 'recipes', value: recipes } }] : estimated(attempts) };
@@ -265,7 +274,9 @@ function spendMasteryPlan(character, plan) {
 function masteryRows(skill) {
   const key = skill + '|' + uiLanguage;
   const cached = masteryView.cache.get(key);
-  if (cached?.profile === profile) return cached.rows;
+  // Bank, level and bonus edits change the profile in place, so compare those too.
+  const inputs = JSON.stringify([profile.stock, profile.levels, profile.bonuses, profile.keep]);
+  if (cached?.profile === profile && cached.inputs === inputs) return cached.rows;
   const character = masteryActor(profile);
   const models = new Map();
   const progress = profile.masteryTasks?.[skill] ?? {};
@@ -273,7 +284,7 @@ function masteryRows(skill) {
     const plan = planMasteryTask(task, skill, progress[task.id], character, models);
     return { task, plan, text: masteryDescription(task, skill) };
   });
-  masteryView.cache.set(key, { profile, rows });
+  masteryView.cache.set(key, { profile, inputs, rows });
   return rows;
 }
 
