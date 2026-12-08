@@ -408,7 +408,7 @@ function syncTrainingChildren(container, children) {
 }
 
 function renderTrainingPreparation(container, preparation, catalogue, shop = false) {
-  const previous = container.querySelector('.combat-training-prep');
+  const previous = container.querySelector(':scope > .combat-training-prep');
   if (previous) container.dataset.preparationOpen = String(previous.open);
   if (!preparation) return null;
   const name = id => gameName(catalogue.items[id]) ?? t('未知物品');
@@ -559,7 +559,36 @@ function renderCombatTraining(container, result, character) {
     children.push(create('p', t('部分复杂效果仍为近似估算。'), 'production-restriction'));
   if (result.searchLimited) children.push(create('p', t('候选配装较多，已显示限时比较中通过验证的方案。'), 'muted'));
   if (preparation && !result.missingRunes?.length) children.push(create('p', t('先备齐材料并完成制作。制作时间不计入练级用时，弹药和符文仍按库存。'), 'muted'));
+  const alternatives = renderTrainingAlternatives(container, result.alternatives, character);
+  if (alternatives) children.push(alternatives);
   syncTrainingChildren(container, children);
+}
+
+function renderTrainingAlternatives(container, alternatives, character) {
+  const previous = container.querySelector(':scope > .combat-training-alternatives');
+  if (!alternatives?.length) return null;
+  const detail = previous ?? create('details', undefined, 'combat-training-alternatives');
+  const opened = new Map([...(previous?.querySelectorAll(':scope > .combat-training-alternative') ?? [])]
+    .map(node => [node.dataset.enemy, node]));
+  const rows = alternatives.map(plan => {
+    const key = plan.enemy.target.id + '|' + plan.enemy.area.id;
+    const row = opened.get(key) ?? create('details', undefined, 'combat-training-alternative');
+    row.dataset.enemy = key;
+    const hours = plan.goalHours ?? plan.projectedHours;
+    const summary = create('summary');
+    summary.append(create('strong', gameName(plan.enemy.target) + ' · ' + gameName(plan.enemy.area)), ' ',
+      create('small', t('{rate} XP／小时 · 到目标需时 {time}', {
+        rate: formatXp(plan.perHour), time: hours == null ? '—' : formatXpDuration(hours)
+      }), 'muted'));
+    const body = row.querySelector(':scope > .combat-training-alternative-plan') ??
+      create('div', undefined, 'combat-training-alternative-plan');
+    renderCombatTraining(body, plan, character);
+    syncTrainingChildren(row, [summary, body]);
+    return row;
+  });
+  syncTrainingChildren(detail, [create('summary', t('其他可选敌人（{count}）', { count: fullNumber(rows.length) })),
+    create('p', t('按各自最佳配装估算，从快到慢排列。展开可查看配装。'), 'muted'), ...rows]);
+  return detail;
 }
 
 function trainingGearSeed(equipment, options, equip, stance, model) {
@@ -891,20 +920,42 @@ function* combatTrainingSearch(catalogue, character, skill, remaining, {
     yield;
   }
   let best = null;
+  // Best exact plan for each enemy, so the page can offer other targets than the top pick.
+  const byEnemy = new Map();
+  const enemyKey = enemy => enemy.target.id + '|' + enemy.area.id;
   for (const row of exactCandidates) {
     const candidate = !craft || replenishRunes || row.preparation ? evaluate(row.combat, row.enemy, false) : null;
     if (candidate && (!best || compare(candidate, best) < 0)) best = candidate;
+    if (candidate) {
+      const key = enemyKey(candidate.enemy);
+      if (!byEnemy.has(key) || compare(candidate, byEnemy.get(key)) < 0) byEnemy.set(key, candidate);
+    }
     yield;
+  }
+  function* withAlternatives(plan) {
+    if (!plan) return plan;
+    const chosen = enemyKey(plan.enemy);
+    const alternatives = [];
+    for (const row of [...byEnemy.values()].sort(compare)) {
+      if (alternatives.length >= COMBAT_TRAINING_ALTERNATIVES) break;
+      if (enemyKey(row.enemy) === chosen) continue;
+      const exact = evaluate(row.combat, row.enemy, false, true);
+      if (exact) alternatives.push(exact);
+      yield;
+    }
+    return { ...plan, alternatives: alternatives.sort(compare) };
   }
   const candidate = best && evaluate(best.combat, best.enemy, false, true);
   const retained = reevaluatePrevious();
   const recommendation = stableCombatTraining(candidate, retained);
   const recommended = recommendation && limited ? { ...recommendation, searchLimited: true } : recommendation;
-  if (craft || !recommended || original.imbuement || original.activeImbuement) return recommended;
+  if (craft || !recommended || original.imbuement || original.activeImbuement) return yield* withAlternatives(recommended);
   const itemKey = equipment => equipment.map(({ slot, id }) => slot + ':' + id).sort().join('|');
-  if (itemKey(recommended.combat.equipment) === itemKey(original.equipment)) return recommended;
+  if (itemKey(recommended.combat.equipment) === itemKey(original.equipment)) return yield* withAlternatives(recommended);
   const current = evaluate(original, recommended.enemy, false, true);
   if (current && (retained ? stableCombatTraining(current, recommended) === current :
-    compareCombatTraining(current, recommended) < 0)) return limited ? { ...current, searchLimited: true } : current;
-  return { ...recommended, currentGearHours: current?.goalHours };
+    compareCombatTraining(current, recommended) < 0)) return yield* withAlternatives(limited ? { ...current, searchLimited: true } : current);
+  return yield* withAlternatives({ ...recommended, currentGearHours: current?.goalHours });
 }
+
+const COMBAT_TRAINING_ALTERNATIVES = 5;
