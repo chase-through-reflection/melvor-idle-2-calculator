@@ -432,12 +432,13 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
         if (elapsed > budget && !enough(budget, elapsed)) step.restrictions.push({ type: 'time' });
       }
     }
+    productionBankLeft.set(result.steps, result.bank);
+
     const elapsedHours = byQuantity ? result.seconds / 3600 : Math.max(hours, result.seconds / 3600);
     return { item, quantity, targetQuantity, reservePercent, budgetSeconds: byQuantity ? null : budget,
       sales, byproducts, byproductSales, materials, net, sacrifice,
       netPerHour: elapsedHours > 0 ? net / elapsedHours : null, seconds: result.seconds,
-      direct: result.direct, goldCost: result.goldCost, steps: result.steps, bankUsed: result.bankUsed, externalCost: result.externalCost, preview,
-      bankLeft: result.bank };
+      direct: result.direct, goldCost: result.goldCost, steps: result.steps, bankUsed: result.bankUsed, externalCost: result.externalCost, preview };
   }
   if (shopping) {
     let state = newState();
@@ -453,12 +454,12 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
       const next = shortfall > 1e-9 ? bestSource(state, id, shortfall, new Set(), Infinity, { quantityMix: true }) : state;
       if (!next) { missing.push(id); continue; }
       state = next;
+      productionBankLeft.set(state.steps, state.bank);
       const made = Math.min(state.made.get(id) ?? 0, quantity);
       state.made.set(id, (state.made.get(id) ?? 0) - made);
       state.bank.set(id, Math.max(0, (state.bank.get(id) ?? 0) - (quantity - made)));
     }
-    return { steps: state.steps, missing, shoppingTargets: [...demand.keys()], shoppingDemand: demand, targetQuantity: 0,
-      bankLeft: state.bank };
+    return { steps: state.steps, missing, shoppingTargets: [...demand.keys()], shoppingDemand: demand, targetQuantity: 0 };
   }
   const targets = items ?? (target ? (preview || byQuantity ? [target] : productionFamily(index, target)) : [...index.producers]
     .filter(([, actions]) => actions.some(action => action.costs.length)).map(([id]) => id));
@@ -777,6 +778,9 @@ function productionTimedQueueSteps(plan) {
   return shares.map(({ key, minutes }) => ({ key, minutes }));
 }
 
+// The bank stock each plan leaves untouched, keyed by its step list, for productionQueueSteps.
+const productionBankLeft = new WeakMap();
+
 function productionQueueSteps(plan) {
   if (!plan) return [];
   if (plan.targetQuantity == null) return productionTimedQueueSteps(plan);
@@ -823,7 +827,7 @@ function productionQueueSteps(plan) {
   const extra = [];
   const jointCycles = [];
   // Bank stock the plan leaves untouched covers extra demand before any producer makes more (each unit once).
-  const spare = new Map(plan.bankLeft ?? []);
+  const spare = new Map(plan.bankLeft ?? productionBankLeft.get(plan.steps) ?? []);
   // The extra a producer must make for one output: pending demand, less the output it already makes beyond what its
   // consumers plan to use, less spare bank stock.
   const settle = (index, row) => {
