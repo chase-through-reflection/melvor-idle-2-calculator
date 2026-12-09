@@ -591,6 +591,38 @@ test('a timed step that ran out while the game was closed stops the action it ca
   assert.equal(runner.status().state, 'completed');
 });
 
+test('stopping the carried action waits while the reopened game is still loading the save', async () => {
+  let loading = 0;
+  const game = closingGame({
+    // The first starts after reopening find the save still loading.
+    start: (_payload, { calls }) => calls.some(row => row.operation === 'close') && loading++ < 2 ? 'character-loading' : 'started',
+    inspect: (_payload, { clock }) => 'running:' + (3600000 - clock) + '@' + clock });
+  // The machine slept, so the step's time ran out before the game reopened.
+  const wait = (ms, value, options) => game.wait(ms > 30 * 60000 ? ms + 20 * 60000 : ms, value, options);
+  const runner = createActionRunner(game.bridge, targets, { wait, now: () => game.clock });
+  runner.start([{ key: 'Woodcutting:YewTree', minutes: 60 }], 'Player', false, undefined, undefined, { closeGame: true });
+  await turn();
+  const reopened = game.calls.findLastIndex(row => row.operation === 'connect');
+  const after = game.calls.slice(reopened + 1);
+  assert.deepEqual(after.map(row => row.operation), ['start', 'start', 'start', 'stop']);
+  assert.deepEqual(after[3].payload, { lease: after[2].payload.lease });
+  assert.equal(runner.status().state, 'completed');
+});
+
+test('a carried action the reopened game never loads ends the queue without claiming it stopped', async () => {
+  const game = closingGame({
+    start: (_payload, { calls }) => calls.some(row => row.operation === 'close') ? 'character-loading' : 'started',
+    inspect: (_payload, { clock }) => 'running:' + (3600000 - clock) + '@' + clock });
+  // The machine slept, so the step's time ran out before the game reopened.
+  const wait = (ms, value, options) => game.wait(ms > 30 * 60000 ? ms + 20 * 60000 : ms, value, options);
+  const runner = createActionRunner(game.bridge, targets, { wait, now: () => game.clock });
+  runner.start([{ key: 'Woodcutting:YewTree', minutes: 60 }], 'Player', false, undefined, undefined, { closeGame: true });
+  await turn();
+  const reopened = game.calls.findLastIndex(row => row.operation === 'connect');
+  assert(!game.calls.slice(reopened + 1).some(row => row.operation === 'stop'));
+  assert.equal(runner.status().state, 'character-timeout');
+});
+
 test('cancelling while the game is closed saves the time left after the offline stretch', async () => {
   let disk;
   const game = closingGame({

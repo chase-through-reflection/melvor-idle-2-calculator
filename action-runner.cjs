@@ -158,13 +158,29 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
             saveProgress();
             setStatus(state, { ...runStep, ...timing(), resumeId: checkpointId });
           }
-          // Claim the action the game carried through the restart, without a goal, and stop it.
+          // Claim the action the game carried through the restart, without a goal, and stop it. Right after reopening
+          // the save may still be loading, so wait for it like a normal start. False if the character never loaded.
           async function stopCarried() {
             const { key, goal, loadout, ...command } = step;
             const claim = randomUUID();
-            const result = await sendWithRetry('start', { ...command, minutes: 1, character, characterId, lease: claim });
-            if (result === 'started') await sendWithRetry('stop', { lease: claim });
+            let deadline;
+            while (true) {
+              signal.throwIfAborted();
+              const result = await sendWithRetry('start', { ...command, minutes: 1, character, characterId, lease: claim });
+              if (result === 'started') {
+                await sendWithRetry('stop', { lease: claim });
+                break;
+              }
+              // Anything else means the carried action isn't running (or was already replaced).
+              if (!['character-required', 'character-loading', 'paused'].includes(result)) break;
+              if (result !== 'paused') {
+                deadline ??= now() + characterTimeout;
+                if (now() >= deadline) return false;
+              }
+              await wait(2000, undefined, { signal });
+            }
             carried = false;
+            return true;
           }
           // Let the game carry the step on through offline progress, then reopen it shortly before the step ends.
           async function runClosed(left) {
@@ -243,7 +259,10 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
               const minutes = Math.ceil((timeLimit - (now() - closedAt) - autosaveWait) / 60000);
               if (minutes <= 0) {
                 // The timed part of the step ran out while the game was closed.
-                if (!step.goal) await stopCarried();
+                if (!step.goal && !(await stopCarried())) {
+                  setStatus('character-timeout', { step: stepNumber });
+                  return 'failed';
+                }
                 nextAttempt = step.goal ? { ...resumeStep, minutes: 1 } : null;
                 return;
               }
@@ -272,7 +291,10 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
               mayOwnAction = false;
               if (result === 'completed') {
                 // Reached offline: the bridge didn't take the action over, so it would otherwise keep running.
-                if (carried) await stopCarried();
+                if (carried && !(await stopCarried())) {
+                  setStatus('character-timeout', { step: stepNumber });
+                  return;
+                }
                 break;
               }
               setStatus(result, runStep);
