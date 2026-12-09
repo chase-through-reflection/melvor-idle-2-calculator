@@ -321,6 +321,24 @@ test('quantity production queues budget whole crafts once per producing step and
     step('smeltA', 1, ['bar', 1], [['ore', 1]]), step('smithA', 1, ['sword', 2], [['bar', 1]]),
     step('smeltB', 1, ['bar', 1], [['ore', 1]]), step('smithB', 1, ['sword', 1.5], [['bar', 1]])
   ] })), [['smeltA', 1], ['smithA', 2], ['smeltB', 1], ['smithB', 1]]);
+
+  // Spare bank bars the plan never touched cover the whole-craft extra before the smelt makes more.
+  const pressChain = { item: 'part', targetQuantity: 2, steps: [
+    step('smelt', 1.65, ['bar', 3.3], [['ore', 1.65]]), step('press', 1.1, ['part', 2], [['bar', 3.3]])
+  ] };
+  assert.deepEqual(goals(context.productionQueueSteps(pressChain)), [['smelt', 6], ['press', 2]]);
+  assert.deepEqual(goals(context.productionQueueSteps({ ...pressChain, bankLeft: new Map([['bar', 2]]) })), [['smelt', 4], ['press', 2]]);
+
+  // A step making bars and stone together settles the press's extra bar itself, instead of passing it to the earlier
+  // smelt that only supplies the foo step.
+  const joint = { action: { id: 'joint' }, seconds: 60, cycles: 1, used: [{ id: 'ore', quantity: 1 }],
+    output: [{ id: 'bar', quantity: 3 }, { id: 'stone', quantity: 1 }] };
+  const queue = context.productionQueueSteps({ item: 'sword', targetQuantity: 1, steps: [
+    step('smeltA', 1, ['bar', 1], [['ore', 1]]), step('foo', 1, ['foo', 1], [['bar', 1]]), joint,
+    step('press', 2 / 1.1, ['part', 2], [['bar', 2 / 1.1]]), step('smith', 1, ['sword', 1], [['foo', 1], ['part', 2], ['stone', 1]])
+  ] });
+  assert.deepEqual(queue.filter(row => row.goal).map(({ key, goal }) => [key, goal.value]),
+    [['smeltA', 1], ['foo', 1], ['press', 2], ['smith', 1]]);
 });
 
 test('quantity buffers use the selected product rather than random byproducts or skill type', () => {
