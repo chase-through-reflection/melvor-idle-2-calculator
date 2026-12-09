@@ -168,11 +168,14 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
     }
     return total;
   };
-  const xpRate = state => {
-    const xp = focusXp(state.steps);
-    return state.seconds > 0 ? xp / state.seconds : xp > 0 ? Infinity : 0;
+  // Focused XP per second of a chain, including the later steps (after) that will consume what it makes.
+  const noLaterSteps = { seconds: 0, xp: 0 };
+  const xpRate = (state, after) => {
+    const xp = focusXp(state.steps) + after.xp;
+    const seconds = state.seconds + after.seconds;
+    return seconds > 0 ? xp / seconds : xp > 0 ? Infinity : 0;
   };
-  const bestSource = (state, id, missing, trail, timeLimit, strategy) => {
+  const bestSource = (state, id, missing, trail, timeLimit, strategy, after = noLaterSteps) => {
     if (trail.has(id)) return null;
     const nextTrail = new Set([...trail, id]);
     const needed = inventory(state, id) + missing;
@@ -184,8 +187,8 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
       if (!enough(inventory(candidate, id), needed)) return;
       const cost = candidate.bankCost + candidate.goldCost + candidate.externalCost - candidate.direct -
         (sellByproducts ? saleValue(candidate, id) : 0);
-      // The XP strategy keeps the source with the best focused XP per second for the chain so far.
-      const score = strategy.xp ? -xpRate(candidate) : strategy.rate == null ? candidate.seconds : candidate.seconds * strategy.rate + cost;
+      // The XP strategy keeps the source giving the whole chain the best focused XP per second.
+      const score = strategy.xp ? -xpRate(candidate, after) : strategy.rate == null ? candidate.seconds : candidate.seconds * strategy.rate + cost;
       const winsTie = strategy.quantityMix ? cost < bestCost : candidate.seconds < best?.seconds;
       if (!best || score < bestScore || (score === bestScore && winsTie)) {
         best = candidate;
@@ -203,7 +206,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
       if (!Number.isSafeInteger(cycles)) continue;
       if (!strategy.xp && strategy.rate == null && best && state.seconds + model.duration(cycles) > best.seconds) continue;
       const candidate = copy(state);
-      if (run(candidate, model, cycles, nextTrail, timeLimit, strategy)) consider(candidate);
+      if (run(candidate, model, cycles, nextTrail, timeLimit, strategy, after)) consider(candidate);
     }
     if (strategy.quantityMix && sources.length > 1) {
       const sorted = sources.sort((a, b) => a.model.seconds / a.amount - b.model.seconds / b.amount);
@@ -213,7 +216,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
             sum + (outputId !== id && canSell(outputId) ? amount * price(outputId) : 0), 0));
         if (batches.length > 1) {
           const candidate = copy(state);
-          if (batches.every(([model, count]) => run(candidate, model, count, nextTrail, timeLimit, strategy))) consider(candidate);
+          if (batches.every(([model, count]) => run(candidate, model, count, nextTrail, timeLimit, strategy, after))) consider(candidate);
         }
       }
       function fill(candidate, choices, outstanding, trial) {
@@ -228,7 +231,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
           while (low <= high) {
             const count = low === 1 && high === max ? max : Math.floor((low + high) / 2);
             const probe = copy(candidate);
-            if (run(probe, model, count, nextTrail, timeLimit, trial)) {
+            if (run(probe, model, count, nextTrail, timeLimit, trial, after)) {
               partial = probe;
               cycles = count;
               low = count + 1;
@@ -256,7 +259,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
           if (best && state.seconds + first.model.duration(count) > best.seconds) continue;
           strategy.quantityTrials.remaining--;
           const candidate = copy(state);
-          if (run(candidate, first.model, count, nextTrail, timeLimit, trial)) {
+          if (run(candidate, first.model, count, nextTrail, timeLimit, trial, after)) {
             fill(candidate, others, missing - count * first.amount, trial);
           }
         }
@@ -280,9 +283,9 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
         for (const cycles of samples) {
           if (cycles < 1 || cycles > max) continue;
           const candidate = copy(state);
-          if (!run(candidate, model, cycles, nextTrail, timeLimit, single)) continue;
+          if (!run(candidate, model, cycles, nextTrail, timeLimit, single, after)) continue;
           const remaining = needed - inventory(candidate, id);
-          if (remaining <= 0 || run(candidate, fast.model, roundUp(remaining / fast.amount), nextTrail, timeLimit, single)) {
+          if (remaining <= 0 || run(candidate, fast.model, roundUp(remaining / fast.amount), nextTrail, timeLimit, single, after)) {
             consider(candidate);
           }
         }
@@ -290,8 +293,10 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
     }
     return best;
   };
-  function run(state, model, cycles, trail, timeLimit, strategy) {
+  function run(state, model, cycles, trail, timeLimit, strategy, after = noLaterSteps) {
     const seconds = model.duration(cycles);
+    const xp = model.xpForCycles?.(cycles) ?? 0;
+    const focusedXp = !xpFocusSkill || model.action?.skill === xpFocusSkill ? xp : 0;
     if (!Number.isFinite(seconds) || state.seconds + seconds > timeLimit && !enough(timeLimit, state.seconds + seconds)) return false;
     const used = [];
     const held = [];
@@ -324,7 +329,8 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
           const missing = required - free();
           // Keep the cheapest route intact so the search can reduce its batch size to fit the deadline.
           const sourceLimit = strategy.unbounded ? Infinity : timeLimit - seconds;
-          const supply = bestSource(state, id, missing, trail, sourceLimit, strategy);
+          const supply = bestSource(state, id, missing, trail, sourceLimit, strategy,
+            strategy.xp ? { seconds: after.seconds + seconds, xp: after.xp + focusedXp } : after);
           if (supply) {
             Object.assign(state, supply);
           } else if (preview && (!index.producers.has(id) || (timeLimit === Infinity && strategy.rate == null)) && catalog.items[id]) {
@@ -370,7 +376,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
     state.wallet.set('GoldPieces', (state.wallet.get('GoldPieces') ?? 0) + direct);
     state.seconds += seconds;
     state.steps.push({ action: model.action, cycles, seconds, used, output, restrictions, randomOutput: model.randomItems.size > 0,
-      xp: model.xpForCycles?.(cycles) ?? 0,
+      xp,
       sacrificeGp: (model.sacrifice?.gp ?? 0) * cycles });
     return true;
   }

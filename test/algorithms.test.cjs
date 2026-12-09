@@ -313,6 +313,20 @@ test('XP focus picks ingredient sources by XP rate, in both time and quantity pl
   assert.deepEqual(sources({ focus: 'gp' }), ['Crafting:plain', 'Crafting:plate']);
 });
 
+test('XP focus compares ingredient sources by the XP rate of the whole chain', () => {
+  // 100 XP in 1 s looks better than 9,000 XP in 100 s on its own, but not once the 100 s final step is added.
+  const smelt = (name, xp, seconds) => ({ ...recipe, id: 'Crafting:' + name, recipe: name, baseXp: xp, seconds,
+    costs: [['ore', 1]], rewards: [['bar', 1, 1]] });
+  const forge = { ...recipe, id: 'Crafting:plate', recipe: 'plate', baseXp: 1, seconds: 100, costs: [['bar', 1]], rewards: [['plate', 1, 1]] };
+  const actions = [smelt('quick', 100, 1), smelt('slow', 9000, 100), forge];
+  const data = { items: { ore: { price: 0 }, bar: { price: 1 }, plate: { price: 5 } }, actions, xpActions: actions };
+  const actor = { ...profile, stock: { ore: 100 } };
+  const sources = options => planProduction(data, actor, indexProduction(data), 'plate', 1, true, productionCycle, options)
+    .find(plan => plan.item === 'plate').steps.map(step => step.action.id);
+  assert.deepEqual(sources({ focus: 'xp' }), ['Crafting:slow', 'Crafting:plate']);
+  assert.deepEqual(sources({ focus: 'xp', targetQuantity: 5 }), ['Crafting:slow', 'Crafting:plate']);
+});
+
 test("Mining's procs other than the rock's own ore count as bonus drops", () => {
   const mine = { id: 'Mining:rock', skill: 'Mining', kind: 'Mining', costs: [], rewards: [['gem', 1, 0.01]],
     ore: ['ore', 1, 0.5], bar: 'bar', stone: 'stone', essence: 'essence' };
