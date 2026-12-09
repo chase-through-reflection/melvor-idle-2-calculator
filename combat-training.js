@@ -262,9 +262,21 @@ function combatDamageTakenPerHour(phases) {
   return phases.reduce((sum, phase) => sum + (phase.hours > 0 ? rate(phase) * phase.hours : 0), 0) / hours;
 }
 
+// Fixed bands for sorting: times within about COMBAT_TRAINING_TIE of each other and upkeep within about 1% share a
+// band. Comparing band by band keeps the order transitive, so a chain of near-ties can't put a slower plan first.
+function combatTrainingBand(value, share) {
+  if (!Number.isFinite(value)) return Infinity;
+  return value > 0 ? Math.floor(Math.log(value) / Math.log1p(share)) : -Infinity;
+}
+
 function compareCombatTraining(a, b) {
   if (a.goalHours != null && b.goalHours != null) {
-    return sameTrainingTime(a.goalHours, b.goalHours) ? combatTrainingUpkeep(a, b) : a.goalHours - b.goalHours;
+    const keys = row => [combatTrainingBand(row.goalHours, COMBAT_TRAINING_TIE), combatTrainingBand(row.foodPerHour, 0.01),
+      combatTrainingBand(row.damageTakenPerHour, 0.01)];
+    const x = keys(a);
+    const y = keys(b);
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+    return a.goalHours - b.goalHours;
   }
   if (a.goalHours != null) return -1;
   if (b.goalHours != null) return 1;

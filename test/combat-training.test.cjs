@@ -9,8 +9,8 @@ for (const script of ['rank.js', 'combat-model.js', 'combat-training.js', 'skill
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', script), 'utf8'), context);
 }
 const { trainingEquipment, trainingRequirementsMet, trainingCraftRecipes, trainingCraftPlan, bestTrainingWithCrafts, stableCombatTraining,
-  combatDamageTakenPerHour } = vm.runInContext('({ trainingEquipment, trainingRequirementsMet, trainingCraftRecipes, trainingCraftPlan, ' +
-  'bestTrainingWithCrafts, stableCombatTraining, combatDamageTakenPerHour })', context);
+  combatDamageTakenPerHour, compareCombatTraining } = vm.runInContext('({ trainingEquipment, trainingRequirementsMet, trainingCraftRecipes, ' +
+  'trainingCraftPlan, bestTrainingWithCrafts, stableCombatTraining, combatDamageTakenPerHour, compareCombatTraining })', context);
 const level = (skill, required, or = false) => ({ type: 'Level', skill, level: required, or });
 
 test('the estimates for other combat skills finish when the same character save changes mid-search', () => {
@@ -254,4 +254,19 @@ test('damage taken per hour covers every phase, so a shield that runs out is cha
   assert.equal(combatDamageTakenPerHour([phase(0.01, 1), phase(0.09, 12)]), 0.1 * 200 + 0.9 * 2400);
   assert.equal(combatDamageTakenPerHour([phase(0.1, 3)]), 600);
   assert.equal(combatDamageTakenPerHour([]), 0);
+});
+
+test('near ties in time sort consistently, so a chain of them cannot put a slower plan first', () => {
+  const plan = (goalHours, foodPerHour) => ({ goalHours, foodPerHour, damageTakenPerHour: 0 });
+  const a = plan(1, 10);
+  const b = plan(1.0009, 5);
+  const c = plan(1.0018, 0);
+  // Each pairwise ordering must agree with one sorted order.
+  const sorted = [c, b, a].sort(compareCombatTraining);
+  for (const [x, y] of [[a, b], [b, c], [a, c]]) {
+    assert.equal(Math.sign(compareCombatTraining(x, y)), Math.sign(sorted.indexOf(x) - sorted.indexOf(y)), JSON.stringify([x, y]));
+  }
+  // A clearly faster plan still wins regardless of food, and an exact tie falls back to food.
+  assert(compareCombatTraining(plan(1, 100), plan(1.01, 0)) < 0);
+  assert(compareCombatTraining(plan(1, 5), plan(1, 10)) < 0);
 });
