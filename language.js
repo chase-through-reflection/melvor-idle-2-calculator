@@ -1155,6 +1155,7 @@ const english = {
     '{earned} / {total} points earned · {open} open · {ready} ready to queue · {manual} by hand or locked',
   '选择 {task}': 'Select {task}', '当前 {level} 级': 'Level {level} now', '含备料 {count} 步': 'includes {count} material steps',
   '缺少材料：{items}': 'Missing materials: {items}',
+  '{item}（需要 {need}，库存 {have}）': '{item} ({need} needed, {have} in bank)',
   '所选任务都无法加入队列。': 'None of the selected tasks can be added to the queue.',
   '已跳过材料不足的任务：{tasks}': 'Skipped tasks without enough materials: {tasks}',
   '按概率触发，无法设定停止条件': 'Chance-based, so the queue can’t stop on it',

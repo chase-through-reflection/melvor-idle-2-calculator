@@ -235,7 +235,11 @@ function planMasteryTask(task, skill, state, character, models = new Map()) {
     const unobtainable = costs.filter(cost => !cost.currency && (character.stock?.[cost.id] ?? 0) < cost.required &&
       !productionView.index.producers.get(cost.id)?.length);
     if (unobtainable.length) {
-      if (!shortage || option.seconds < shortage.seconds) shortage = { ...option, missing: unobtainable.map(cost => queueItemName(cost.id)) };
+      // Show how many the task needs and how many are banked, since the bank often holds plenty but not enough.
+      const count = value => Math.ceil(value).toLocaleString(uiLocale());
+      if (!shortage || option.seconds < shortage.seconds) shortage = { ...option, missing: unobtainable.map(cost =>
+        t('{item}（需要 {need}，库存 {have}）', { item: queueItemName(cost.id), need: count(cost.required),
+          have: count(character.stock?.[cost.id] ?? 0) })) };
       continue;
     }
     tried++;
