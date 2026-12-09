@@ -25,10 +25,11 @@ function indexProduction(catalog) {
       }
       if (!producers.has(id)) producers.set(id, []);
       producers.get(id).push(action);
-      // Random extras (special catches, junk, per-hit drops, events, and Mining's procs besides the rock's own ore)
-      // are not what the action is for.
+      // Random extras (special catches, junk, per-hit drops, events, Mining's procs besides the rock's own ore, and
+      // Woodcutting's per-cut extras besides the log) are not what the action is for.
       if ((action.special ?? []).some(([item]) => item === id) || action.junk === id ||
         (action.kind === 'Mining' && id !== action.ore?.[0]) ||
+        (action.kind === 'Woodcutting' && id !== action.rewards?.[0]?.[0]) ||
         (action.hitRewards ?? []).some(([item]) => item === id) || (action.events ?? []).some(event => event.item === id)) {
         if (!bonusDrops.has(id)) bonusDrops.set(id, new Set());
         bonusDrops.get(id).add(action.id);
@@ -46,10 +47,10 @@ function isBonusDrop(index, id, action) {
   return Boolean(index.bonusDrops?.get(id)?.has(action.id));
 }
 
-// Ingredient sources: use a random bonus drop only when the item has no regular recipe.
-function ingredientSources(index, id) {
+// Ingredient sources: use a random bonus drop only when no regular recipe for the item can run.
+function ingredientSources(index, id, usable = () => true) {
   const all = index.producers.get(id) ?? [];
-  const regular = all.filter(action => !isBonusDrop(index, id, action));
+  const regular = all.filter(action => !isBonusDrop(index, id, action) && usable(action));
   return regular.length ? regular : all;
 }
 
@@ -196,7 +197,10 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
         bestCost = cost;
       }
     }
-    for (const action of ingredientSources(index, id)) {
+    // An item asked for directly (no trail) may come from any of its sources, bonus drops included; ingredients
+    // fall back to bonus drops only when no regular recipe can run.
+    const usable = action => modelFor(action)?.output.get(id) > 0;
+    for (const action of trail.size ? ingredientSources(index, id, usable) : index.producers.get(id) ?? []) {
       const model = modelFor(action);
       const quantity = model?.output.get(id);
       const amount = strategy.quantityMix && model?.randomItems.has(id) ? quantity / (1 + reservePercent / 100) : quantity;
@@ -603,8 +607,10 @@ function initProduction(catalog) {
   byId('clearProductionComparison').addEventListener('click', () => setProductionComparison([]));
   const bankItem = byId('productionBankItem');
   bankItem.addEventListener('input', () => bankItem.setCustomValidity(''));
-  bankItem.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && !event.defaultPrevented) {
+  // Listen on the parent, so the suggestion picker on the input sees Enter first: accepting a suggestion only fills
+  // in the field, and the next Enter adds it.
+  bankItem.parentElement.addEventListener('keydown', event => {
+    if (event.target === bankItem && event.key === 'Enter' && !event.defaultPrevented) {
       event.preventDefault();
       addProductionBankItem();
     }
