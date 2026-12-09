@@ -5,7 +5,7 @@ const { combatAttributes } = require('../combat-model.js');
 // A sword that always hits for a fixed amount, against an enemy with the given health, Ward and Armour.
 const player = (stat, value) => ({ LocalContext: { Component: { Entity: 'MelvorBase:Combat', Component: 'Player' } },
   Stat: { Name: stat }, Value: value });
-function attacksPerKill({ hp, ward, armour = 0, hit = 100, pattern = false, damagePerSecond = 0 }) {
+function attacksPerKill({ hp, ward, armour = 0, hit = 100, pattern = false, damagePerSecond = 0, healingPerSecond = 0 }) {
   const items = { Sword: { weapon: { Type: 'MelvorBase:Sword', DamageType: 'MelvorBase:Normal' },
     stats: { Stats: [{ Stat: 'MelvorBase:Interval', Value: 1000 }] },
     bonuses: [player('FlatMaxHit', hit - 22), player('MinHitBasedOnMaxHit', 1), player('FlatHitChance', 1)],
@@ -20,7 +20,8 @@ function attacksPerKill({ hp, ward, armour = 0, hit = 100, pattern = false, dama
   const target = { stances: [['Stab']], levels: { Hitpoints: hp / 10 },
     stats: { Stats: [{ Stat: 'MelvorBase:MaximumWard', Value: ward }, { Stat: 'MelvorBase:Armour', Value: armour }] } };
   return combatAttributes(model, character, target, null, {}, {},
-    { forecast: damagePerSecond ? { enemyDamagePerMs: damagePerSecond / 1000 } : undefined }).attacksPerKill;
+    { forecast: damagePerSecond || healingPerSecond ?
+      { enemyDamagePerMs: damagePerSecond / 1000, enemyHealingPerMs: healingPerSecond / 1000 } : undefined }).attacksPerKill;
 }
 
 test('Ward slows kills by scaling damage until it breaks, and never counts as extra health', () => {
@@ -47,4 +48,21 @@ test('pattern attacks apply Ward before Armour, like ordinary attacks', () => {
   const pattern = attacksPerKill({ hp: 600, ward: 100, armour: 90, pattern: true });
   assert.equal(attacksPerKill({ hp: 600, ward: 0, armour: 90, pattern: true }), attacksPerKill({ hp: 600, ward: 0, armour: 90 }));
   assert(Math.abs(pattern - ordinary) / ordinary < 0.02, ordinary + ' vs ' + pattern);
+});
+
+test('healing only has to be outpaced after the Ward breaks', () => {
+  // 100-damage hits each second against 20 HP/s of healing: slow while the Ward is up, 80 HP/s after it breaks.
+  const healed = attacksPerKill({ hp: 600, ward: 100, healingPerSecond: 20 });
+  const plain = attacksPerKill({ hp: 600, ward: 100 });
+  assert(healed > plain && Number.isFinite(healed), plain + ' vs ' + healed);
+  // Healing faster than the hits after the Ward breaks can never be outpaced.
+  assert.equal(attacksPerKill({ hp: 600, ward: 100, healingPerSecond: 150 }), null);
+});
+
+test('damage over time shortens fights that end before the Ward breaks, with patterns too', () => {
+  for (const pattern of [false, true]) {
+    const plain = attacksPerKill({ hp: 600, ward: 100, pattern });
+    const withDot = attacksPerKill({ hp: 600, ward: 100, pattern, damagePerSecond: 100 });
+    assert(withDot < plain * 0.75, pattern + ': ' + plain + ' vs ' + withDot);
+  }
 });

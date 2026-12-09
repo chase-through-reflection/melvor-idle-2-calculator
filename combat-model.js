@@ -370,10 +370,15 @@ function combatAttributes(model, character, target, area, spells, foodRules = {}
   const playerAttack = playerPatterns.length && maxHit != null ? combatAttackAverage(playerPatterns, playerCombat, targetCombat, defend()) : null;
   const canAttack = target && maxHit != null && enemyHp > 0 && ammoReady && usable && (hitChance > 0 || playerAttack?.damage > 0);
   const playerDamagePerTurn = playerAttack?.damage ?? 0;
-  // Expected landed hits spent breaking the Ward, and the health damage those hits still deal.
+  const attackInterval = interval + (playerAttack?.delay ?? 0);
+  const otherDamagePerMs = (forecast?.enemyDamagePerMs ?? 0) - (forecast?.enemyHealingPerMs ?? 0);
+  const hitsPerAttack = playerAttack ? Math.max(.001, playerAttack.hits) : hitChance;
+  // Expected landed hits spent breaking the Ward, and the net health damage dealt meanwhile (including damage over
+  // time and healing, which don't touch the Ward).
   let wardHits = 0;
   let wardDamage = 0;
   if (canAttack && enemyWard > 0) {
+    const passive = hitsPerAttack > 0 ? attackInterval * otherDamagePerMs / hitsPerAttack : 0;
     const doubleWard = combatProbability(mod('DoubleWardDamageChance'));
     const span = maxHit - minHit + 1;
     const samples = Math.min(span, 256);
@@ -393,15 +398,16 @@ function combatAttributes(model, character, target, area, spells, foodRules = {}
     reach[enemyWard] = 1;
     for (let ward = enemyWard; ward >= 1; ward--) {
       if (!(reach[ward] > 0)) continue;
-      const dealt = reach[ward] * landed(1 - ward / enemyWard);
-      if (wardDamage + dealt >= enemyHp) {
+      const dealt = reach[ward] * (landed(1 - ward / enemyWard) + passive);
+      if (dealt > 0 && wardDamage + dealt >= enemyHp) {
         // Lethal before the Ward breaks: stop at the hit that kills, since hits grow stronger as the Ward drops.
         wardHits += reach[ward] * (enemyHp - wardDamage) / dealt;
         wardDamage = enemyHp;
         break;
       }
       wardHits += reach[ward];
-      wardDamage += dealt;
+      // Healing can't take the target above full health.
+      wardDamage = Math.max(0, wardDamage + dealt);
       reach[ward - 1] += reach[ward] * (1 - doubleWard);
       reach[Math.max(0, ward - 2)] += reach[ward] * doubleWard;
     }
@@ -410,17 +416,16 @@ function combatAttributes(model, character, target, area, spells, foodRules = {}
   const normalHits = canAttack && hitChance > 0
     ? wardHits + (healthAfterWard <= 0 ? 0 : quick ? Math.max(1, healthAfterWard / averageDamage) :
       expectedCombatHits(Math.ceil(healthAfterWard), minHit, maxHit, damage, crit, critMultiplier)) : 0;
-  const attackInterval = interval + (playerAttack?.delay ?? 0);
-  const otherDamagePerMs = (forecast?.enemyDamagePerMs ?? 0) - (forecast?.enemyHealingPerMs ?? 0);
-  const encounterDamage = (playerAttack ? playerDamagePerTurn : (normalHits > 0 ? enemyHp * hitChance / normalHits : 0)) +
-    attackInterval * otherDamagePerMs;
   const changesDamage = playerAttack || forecast?.enemyDamagePerMs || forecast?.enemyHealingPerMs;
-  // Pattern attacks are modelled per turn, so add the turns spent on the Ward separately.
-  const wardAttacks = playerAttack && wardHits > 0 ? wardHits / Math.max(.001, playerAttack.hits) : 0;
-  // Without patterns, encounterDamage is already the whole-encounter rate (normalHits includes the Ward phase).
-  const attacksPerKill = canAttack && encounterDamage > 0
-    ? changesDamage ? Math.max(1, playerAttack ? wardAttacks + Math.max(0, enemyHp - wardDamage -
-      wardAttacks * attackInterval * otherDamagePerMs) / encounterDamage : enemyHp / encounterDamage) : normalHits / hitChance : null;
+  // The Ward phase and what follows it, each at its own rate: Ward never comes back, so healing only has to be
+  // outpaced once it is gone.
+  const wardAttacks = wardHits > 0 ? wardHits / hitsPerAttack : 0;
+  const postHits = normalHits - wardHits;
+  const afterWardDamage = (playerAttack ? playerDamagePerTurn : postHits > 0 ? healthAfterWard * hitChance / postHits : 0) +
+    attackInterval * otherDamagePerMs;
+  const attacksPerKill = canAttack && (changesDamage ? healthAfterWard <= 0 || afterWardDamage > 0 : normalHits > 0)
+    ? changesDamage ? Math.max(1, wardAttacks + (healthAfterWard > 0 ? healthAfterWard / afterWardDamage : 0)) :
+      normalHits / hitChance : null;
   const hits = attacksPerKill ? playerAttack ? attacksPerKill * playerAttack.hits : attacksPerKill * hitChance : 0;
   const prayerCost = (saved.prayers ?? []).filter(prayer => prayer.state === 1)
     .reduce((sum, prayer) => sum + (model.prayers[prayer.active]?.cost?.Quantity ?? 0), 0);
@@ -466,7 +471,7 @@ function combatAttributes(model, character, target, area, spells, foodRules = {}
     const damagePerTurn = Math.max(0, (enemyAttack?.damage ?? plain) + (turns > 0 ? extraDamage / turns : 0));
     enemy = { turnsPerKill: turns, chance, maxHit: enemyAttack?.maxDamage ?? hitAfterDefence(enemyMaxHit), damagePerTurn,
       passiveDamagePerKill: turns > 0 ? 0 : Math.max(0, extraDamage),
-      wardFraction: combatProbability((wardAttacks || wardHits / Math.max(.001, hitChance)) / attacksPerKill) };
+      wardFraction: combatProbability(wardAttacks / attacksPerKill) };
   }
   const sourcesWithEffects = combatEffects.flatMap(bundle => (bundle.modifiers.CombatEffect ?? []).map(row =>
     ({ row, magnitude: areaMagnitude(bundle) }))).concat(gear.flatMap(item => (item.effects ?? []).map(row => ({ row, magnitude: 1 }))));
