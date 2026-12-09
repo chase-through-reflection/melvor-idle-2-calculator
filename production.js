@@ -830,8 +830,15 @@ function productionQueueSteps(plan) {
   const spare = new Map(plan.bankLeft ?? productionBankLeft.get(plan.steps) ?? []);
   // The extra a producer must make for one output: pending demand, less the output it already makes beyond what its
   // consumers plan to use, less spare bank stock.
+  // Shopping targets keep their reserved quantity; the latest producer of one covers that reservation first.
+  const reserved = new Map(plan.shoppingDemand ?? []);
   const settle = (index, row) => {
-    const surplus = row.id === plan.item || plan.shoppingDemand?.has(row.id) ? 0 : Math.max(0, row.quantity - served(index, row.id));
+    let surplus = row.id === plan.item ? 0 : Math.max(0, row.quantity - served(index, row.id));
+    const reserve = Math.min(surplus, reserved.get(row.id) ?? 0);
+    if (reserve > 0) {
+      reserved.set(row.id, reserved.get(row.id) - reserve);
+      surplus -= reserve;
+    }
     let more = Math.max(0, (pending.get(row.id) ?? 0) - surplus);
     pending.delete(row.id);
     const banked = Math.min(more, spare.get(row.id) ?? 0);

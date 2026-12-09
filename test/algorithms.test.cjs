@@ -339,6 +339,18 @@ test('quantity production queues budget whole crafts once per producing step and
   ] });
   assert.deepEqual(queue.filter(row => row.goal).map(({ key, goal }) => [key, goal.value]),
     [['smeltA', 1], ['foo', 1], ['press', 2], ['smith', 1]]);
+
+  // Shopping for a bar and a sword: one joint craft makes 5 bars, enough for the reserved bar and both whole presses.
+  context.recipeGoalAvailable = target => target?.recipeGoal === true;
+  context.actionQueue.targets.set('jointShop', { items: [], recipeGoal: true });
+  const shop = context.productionQueueSteps({ targetQuantity: 0, shoppingTargets: ['bar', 'sword'],
+    shoppingDemand: new Map([['bar', 1], ['sword', 1]]), steps: [
+      { action: { id: 'jointShop' }, seconds: 60, cycles: 1, used: [{ id: 'ore', quantity: 1 }],
+        output: [{ id: 'bar', quantity: 5 }, { id: 'stone', quantity: 1 }] },
+      step('press', 2 / 1.1, ['part', 2], [['bar', 2 / 1.1]]), step('smith', 1, ['sword', 1], [['part', 2], ['stone', 1]])
+    ] });
+  context.recipeGoalAvailable = () => false;
+  assert.deepEqual(shop.map(({ key, goal }) => [key, goal.value]), [['jointShop', 1], ['press', 2], ['smith', 1]]);
 });
 
 test('quantity buffers use the selected product rather than random byproducts or skill type', () => {
