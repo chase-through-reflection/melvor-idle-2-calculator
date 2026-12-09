@@ -11,7 +11,6 @@ const MASTERY_MARGIN = 1.03;
 // preservation rolls doesn't run the final step dry before its goal. Unused extras stay in the bank.
 const MASTERY_SUPPLY_MARGIN = 1.05;
 const MASTERY_SUPPLY_EXTRA = 2;
-const MASTERY_CANDIDATE_PLANS = 4;
 const MASTERY_CANDIDATE_LIMIT = 16;
 
 const masteryKinds = {
@@ -235,10 +234,12 @@ function planMasteryTask(task, skill, state, character, models = new Map()) {
   options.sort((a, b) => a.seconds - b.seconds);
   let best;
   let shortage;
-  // Compare the fastest few actions; if none of those can be supplied, keep looking further down the list.
+  // Compare actions from the fastest final step down, until the best plan so far can't be beaten.
   let tried = 0;
   for (const option of options) {
-    if (tried >= (best ? MASTERY_CANDIDATE_PLANS : MASTERY_CANDIDATE_LIMIT)) break;
+    if (tried >= MASTERY_CANDIDATE_LIMIT) break;
+    // Options are sorted by the final action's own time, which no plan can beat, so later ones can't be faster.
+    if (best && option.seconds >= best.seconds) break;
     const { model, attempts } = option;
     const costsFor = count => model.inputs.map(input => ({ ...input, required: Math.ceil(model.inputRequired(input.qty, count) - 1e-9) }));
     const costs = costsFor(attempts);
