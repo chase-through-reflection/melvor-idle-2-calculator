@@ -8,8 +8,9 @@ const context = vm.createContext({});
 for (const script of ['rank.js', 'combat-model.js', 'combat-training.js', 'skill-training.js']) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', script), 'utf8'), context);
 }
-const { trainingEquipment, trainingRequirementsMet, trainingCraftRecipes, trainingCraftPlan, bestTrainingWithCrafts, stableCombatTraining } =
-  vm.runInContext('({ trainingEquipment, trainingRequirementsMet, trainingCraftRecipes, trainingCraftPlan, bestTrainingWithCrafts, stableCombatTraining })', context);
+const { trainingEquipment, trainingRequirementsMet, trainingCraftRecipes, trainingCraftPlan, bestTrainingWithCrafts, stableCombatTraining,
+  combatDamageTakenPerHour } = vm.runInContext('({ trainingEquipment, trainingRequirementsMet, trainingCraftRecipes, trainingCraftPlan, ' +
+  'bestTrainingWithCrafts, stableCombatTraining, combatDamageTakenPerHour })', context);
 const level = (skill, required, or = false) => ({ type: 'Level', skill, level: required, or });
 
 test('the estimates for other combat skills finish when the same character save changes mid-search', () => {
@@ -245,4 +246,12 @@ test('skill training compares unlocked Agility shop equipment and keeps selected
   assert.equal(result({ actionId: 'needsShopTool', ignoreStock: true }, true), null);
   assert.ok(upgrade.target.reaches);
   assert.equal(character.equipped[skill][0], 'saved');
+});
+
+test('damage taken per hour covers every phase, so a shield that runs out is charged for the time after', () => {
+  const phase = (hours, damagePerTurn) => ({ hours, attributes: { perHour: 100, enemy: { damagePerTurn, turnsPerKill: 2 } } });
+  // Protected for the first tenth of the time (1 damage per turn), then unprotected (12 per turn).
+  assert.equal(combatDamageTakenPerHour([phase(0.01, 1), phase(0.09, 12)]), 0.1 * 200 + 0.9 * 2400);
+  assert.equal(combatDamageTakenPerHour([phase(0.1, 3)]), 600);
+  assert.equal(combatDamageTakenPerHour([]), 0);
 });
