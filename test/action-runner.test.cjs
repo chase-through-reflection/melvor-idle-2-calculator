@@ -644,6 +644,24 @@ test('cancelling while the game is closed saves the time left after the offline 
   assert(disk.stepElapsed >= 40 * 60000, 'elapsed saved: ' + disk.stepElapsed);
 });
 
+test('if the game fails to reopen, the checkpoint keeps only the time left of a timed step', async () => {
+  let disk;
+  const game = closingGame({ inspect: (_payload, { clock }) => 'running:' + (3600000 - clock) + '@' + clock });
+  const connect = game.bridge.connect;
+  // The player opened the game themself while the queue had it closed.
+  game.bridge.connect = async () => {
+    if (game.calls.some(row => row.operation === 'close')) throw new Error('game-already-open');
+    return connect();
+  };
+  const runner = createActionRunner(game.bridge, targets, { wait: game.wait, now: () => game.clock,
+    saveCheckpoint: value => { disk = value; } });
+  runner.start([{ key: 'Woodcutting:YewTree', minutes: 60 }], 'Player', false, undefined, undefined, { closeGame: true });
+  await turn();
+  assert.equal(runner.status().state, 'game-already-open');
+  // The game was closed until shortly before the step's end, so only a few minutes remain.
+  assert(disk.step.minutes >= 1 && disk.step.minutes <= 10, 'minutes saved: ' + disk.step.minutes);
+});
+
 test('a spending goal larger than the bank keeps the game open', async () => {
   const targets = new Map([['Firemaking:YewLog', { skill: 'Firemaking', target: 'MelvorBase:YewLog', materials: ['YewLog'] }]]);
   const game = closingGame({ inspect: ({ lease }, { calls, clock }) => {

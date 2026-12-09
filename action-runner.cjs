@@ -249,7 +249,9 @@ function createActionRunner(bridge, targets, { wait = delay, checkEvery = 1500,
               await bridge.connect(signal);
             } catch (error) {
               if (signal.aborted) throw error;
-              latestProgress = undefined;
+              // The goal progress read before closing is stale, but the time left is known: keep it, so resuming runs
+              // only what remains of a timed step.
+              latestProgress = timeLimit !== undefined ? { remaining: Math.max(60000, timeLimit - (now() - closedAt)) } : undefined;
               interrupted(['game-already-open', 'bridge-build', 'direct-link-failed'].includes(error.message) ?
                 error.message : 'bridge-unavailable');
               return 'failed';
