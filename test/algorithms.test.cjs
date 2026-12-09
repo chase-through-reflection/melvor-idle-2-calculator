@@ -299,6 +299,28 @@ test('quantity buffers use the selected product rather than random byproducts or
   assert.deepEqual(plan({ ...fish, fish: [['ore', 2, 1, 1, 3]] }).steps.map(step => step.cycles), [6, 10]);
 });
 
+test('XP focus picks ingredient sources by XP rate, in both time and quantity plans', () => {
+  const smelt = (name, xp) => ({ ...recipe, id: 'Crafting:' + name, recipe: name, baseXp: xp, seconds: 1,
+    costs: [['ore', 1]], rewards: [['bar', 1, 1]] });
+  const forge = { ...recipe, id: 'Crafting:plate', recipe: 'plate', baseXp: 1, seconds: 1, costs: [['bar', 1]], rewards: [['plate', 1, 1]] };
+  const actions = [smelt('plain', 1), smelt('rich', 1000), forge];
+  const data = { items: { ore: { price: 0 }, bar: { price: 1 }, plate: { price: 5 } }, actions, xpActions: actions };
+  const actor = { ...profile, stock: { ore: 100 } };
+  const sources = options => planProduction(data, actor, indexProduction(data), 'plate', 1, true, productionCycle, options)
+    .find(plan => plan.item === 'plate').steps.map(step => step.action.id);
+  assert.deepEqual(sources({ focus: 'xp' }), ['Crafting:rich', 'Crafting:plate']);
+  assert.deepEqual(sources({ focus: 'xp', targetQuantity: 10 }), ['Crafting:rich', 'Crafting:plate']);
+  assert.deepEqual(sources({ focus: 'gp' }), ['Crafting:plain', 'Crafting:plate']);
+});
+
+test("Mining's procs other than the rock's own ore count as bonus drops", () => {
+  const mine = { id: 'Mining:rock', skill: 'Mining', kind: 'Mining', costs: [], rewards: [['gem', 1, 0.01]],
+    ore: ['ore', 1, 0.5], bar: 'bar', stone: 'stone', essence: 'essence' };
+  const index = indexProduction({ items: { ore: {}, bar: {}, stone: {}, essence: {}, gem: {} }, actions: [mine], xpActions: [] });
+  for (const id of ['bar', 'stone', 'essence', 'gem']) assert(index.bonusDrops.get(id)?.has('Mining:rock'), id);
+  assert(!index.bonusDrops.get('ore')?.has('Mining:rock'));
+});
+
 test('Astral Offerings use the recipe requirement tier and replace crafting products', () => {
   const offering = { ...recipe, skill: 'Beastcrafting', offeringLevel: 79, modeProducts: ['gift', 'rareGift'] };
   const data = { ...catalog([offering]), astralOfferings: { requirements: [], rewards: [

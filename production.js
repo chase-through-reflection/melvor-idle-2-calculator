@@ -25,8 +25,10 @@ function indexProduction(catalog) {
       }
       if (!producers.has(id)) producers.set(id, []);
       producers.get(id).push(action);
-      // Random extras (special catches, junk, per-hit drops, events) are not what the action is for.
+      // Random extras (special catches, junk, per-hit drops, events, and Mining's procs besides the rock's own ore)
+      // are not what the action is for.
       if ((action.special ?? []).some(([item]) => item === id) || action.junk === id ||
+        (action.kind === 'Mining' && id !== action.ore?.[0]) ||
         (action.hitRewards ?? []).some(([item]) => item === id) || (action.events ?? []).some(event => event.item === id)) {
         if (!bonusDrops.has(id)) bonusDrops.set(id, new Set());
         bonusDrops.get(id).add(action.id);
@@ -166,6 +168,10 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
     }
     return total;
   };
+  const xpRate = state => {
+    const xp = focusXp(state.steps);
+    return state.seconds > 0 ? xp / state.seconds : xp > 0 ? Infinity : 0;
+  };
   const bestSource = (state, id, missing, trail, timeLimit, strategy) => {
     if (trail.has(id)) return null;
     const nextTrail = new Set([...trail, id]);
@@ -178,7 +184,8 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
       if (!enough(inventory(candidate, id), needed)) return;
       const cost = candidate.bankCost + candidate.goldCost + candidate.externalCost - candidate.direct -
         (sellByproducts ? saleValue(candidate, id) : 0);
-      const score = strategy.rate == null ? candidate.seconds : candidate.seconds * strategy.rate + cost;
+      // The XP strategy keeps the source with the best focused XP per second for the chain so far.
+      const score = strategy.xp ? -xpRate(candidate) : strategy.rate == null ? candidate.seconds : candidate.seconds * strategy.rate + cost;
       const winsTie = strategy.quantityMix ? cost < bestCost : candidate.seconds < best?.seconds;
       if (!best || score < bestScore || (score === bestScore && winsTie)) {
         best = candidate;
@@ -194,7 +201,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
       sources.push({ model, amount });
       const cycles = Math.max(1, roundUp(missing / amount));
       if (!Number.isSafeInteger(cycles)) continue;
-      if (strategy.rate == null && best && state.seconds + model.duration(cycles) > best.seconds) continue;
+      if (!strategy.xp && strategy.rate == null && best && state.seconds + model.duration(cycles) > best.seconds) continue;
       const candidate = copy(state);
       if (run(candidate, model, cycles, nextTrail, timeLimit, strategy)) consider(candidate);
     }
@@ -431,7 +438,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
     }
     if (byQuantity) {
       result = bestSource(newState(), item, targetQuantity, new Set(), budget, {
-        ...fastest, quantityMix: true, quantityTrials: { remaining: 256 }
+        ...fastest, quantityMix: true, quantityTrials: { remaining: 256 }, xp: xpFocus
       });
     } else {
       search(fastest);
@@ -440,6 +447,7 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
         const grossPerSecond = (sacrificed ? model.sacrifice.gp : output * price(item)) / model.seconds;
         if (Number.isFinite(grossPerSecond) && grossPerSecond > 0) search({ rate: grossPerSecond / 4 });
         search({ rate: 0, mix: true });
+        if (xpFocus) search({ xp: true });
       }
     }
     if (!result && preview && !byQuantity) {
