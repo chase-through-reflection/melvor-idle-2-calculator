@@ -66,3 +66,9 @@ test('damage over time shortens fights that end before the Ward breaks, with pat
     assert(withDot < plain * 0.75, pattern + ': ' + plain + ' vs ' + withDot);
   }
 });
+
+test('a small health remainder after the Ward still dies to a full hit, even against healing', () => {
+  // 100-damage hits against 300 HP / 10 Ward and 20 HP/s healing leave about 20 HP after the Ward breaks.
+  const attacks = attacksPerKill({ hp: 300, ward: 10, healingPerSecond: 20 });
+  assert(Number.isFinite(attacks) && attacks > 3 && attacks < 30, 'attacks per kill: ' + attacks);
+});

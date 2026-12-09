@@ -377,23 +377,24 @@ function combatAttributes(model, character, target, area, spells, foodRules = {}
   // time and healing, which don't touch the Ward).
   let wardHits = 0;
   let wardDamage = 0;
+  // Average health damage of one landed hit, with the Ward scaling it by factor.
+  const landed = factor => {
+    if (playerAttack?.hits > 0) {
+      const attack = combatAttackAverage(playerPatterns, playerCombat, targetCombat, defend(factor));
+      return Math.max(1, attack.damage / attack.hits);
+    }
+    const span = maxHit - minHit + 1;
+    const samples = Math.min(span, 256);
+    let total = 0;
+    for (let i = 1; i <= samples; i++) {
+      const hit = minHit - 1 + Math.ceil(i * span / samples);
+      total += damage(hit, factor) * (1 - crit) + (crit > 0 ? damage(Math.trunc(hit * critMultiplier), factor) * crit : 0);
+    }
+    return total / samples;
+  };
   if (canAttack && enemyWard > 0) {
     const passive = hitsPerAttack > 0 ? attackInterval * otherDamagePerMs / hitsPerAttack : 0;
     const doubleWard = combatProbability(mod('DoubleWardDamageChance'));
-    const span = maxHit - minHit + 1;
-    const samples = Math.min(span, 256);
-    const landed = factor => {
-      if (playerAttack?.hits > 0) {
-        const attack = combatAttackAverage(playerPatterns, playerCombat, targetCombat, defend(factor));
-        return Math.max(1, attack.damage / attack.hits);
-      }
-      let total = 0;
-      for (let i = 1; i <= samples; i++) {
-        const hit = minHit - 1 + Math.ceil(i * span / samples);
-        total += damage(hit, factor) * (1 - crit) + (crit > 0 ? damage(Math.trunc(hit * critMultiplier), factor) * crit : 0);
-      }
-      return total / samples;
-    };
     const reach = new Float64Array(enemyWard + 1);
     reach[enemyWard] = 1;
     for (let ward = enemyWard; ward >= 1; ward--) {
@@ -421,8 +422,11 @@ function combatAttributes(model, character, target, area, spells, foodRules = {}
   // outpaced once it is gone.
   const wardAttacks = wardHits > 0 ? wardHits / hitsPerAttack : 0;
   const postHits = normalHits - wardHits;
-  const afterWardDamage = (playerAttack ? playerDamagePerTurn : postHits > 0 ? healthAfterWard * hitChance / postHits : 0) +
-    attackInterval * otherDamagePerMs;
+  const passivePerAttack = attackInterval * otherDamagePerMs;
+  // The effective damage per attack (counting overkill on the last hit) sets the pace; when healing outpaces that, a
+  // full hit can still finish the target, so killability falls back to the average hit's damage.
+  let afterWardDamage = (playerAttack ? playerDamagePerTurn : postHits > 0 ? healthAfterWard * hitChance / postHits : 0) + passivePerAttack;
+  if (!(afterWardDamage > 0) && canAttack && !playerAttack && healthAfterWard > 0) afterWardDamage = landed(1) * hitChance + passivePerAttack;
   const attacksPerKill = canAttack && (changesDamage ? healthAfterWard <= 0 || afterWardDamage > 0 : normalHits > 0)
     ? changesDamage ? Math.max(1, wardAttacks + (healthAfterWard > 0 ? healthAfterWard / afterWardDamage : 0)) :
       normalHits / hitChance : null;
