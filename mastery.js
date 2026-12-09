@@ -130,15 +130,16 @@ function masteryActor(character) {
   return { ...character, keep: [], xpBonuses, stock: { ...character.stock }, currencies: { ...character.currencies } };
 }
 
-function masterySplitMinutes(key, seconds) {
-  const minutes = Math.max(1, Math.ceil(seconds * MASTERY_MARGIN / 60));
+function masterySplitMinutes(key, seconds, margin = MASTERY_MARGIN) {
+  const minutes = Math.max(1, Math.ceil(seconds * margin / 60));
   if (!Number.isFinite(minutes) || minutes > maxQueueSteps * maxQueueMinutes) return null;
   return Array.from({ length: Math.ceil(minutes / maxQueueMinutes) }, (_, part) =>
     ({ key, minutes: Math.min(maxQueueMinutes, minutes - part * maxQueueMinutes) }));
 }
 
-// The final queue step(s) for a task on one action, or null when the task can't be expressed.
-function masteryFinalSteps(task, skill, action, model, remaining) {
+// The final queue step(s) for a task on one action, or null when the task can't be expressed. Estimated stops carry
+// a safety margin; pass margin 1 when only the exact materials are available, so the stop matches what they make.
+function masteryFinalSteps(task, skill, action, model, remaining, margin = MASTERY_MARGIN) {
   const key = action.id;
   const target = actionQueue.targets.get(key);
   const items = queueGoalItems('item', target);
@@ -150,8 +151,8 @@ function masteryFinalSteps(task, skill, action, model, remaining) {
   // Estimated count: stop on the main product's expected total, or else after the expected time.
   const estimated = attempts => {
     const main = mainDrop();
-    if (main) return [{ key, minutes: 0, goal: { type: 'item', item: main.id, value: Math.ceil(attempts * main.quantity * MASTERY_MARGIN) } }];
-    return masterySplitMinutes(key, model.durationForCycles(attempts));
+    if (main) return [{ key, minutes: 0, goal: { type: 'item', item: main.id, value: Math.ceil(attempts * main.quantity * margin) } }];
+    return masterySplitMinutes(key, model.durationForCycles(attempts), margin);
   };
   if (kind === 'gather') {
     // Mining tasks count broken rocks, but each cycle is one hit.
@@ -182,7 +183,7 @@ function masteryFinalSteps(task, skill, action, model, remaining) {
     const attempts = Math.ceil(remaining / perAttempt);
     return { attempts, steps: items.includes(task.target.item) ?
       [{ key, minutes: 0, goal: { type: 'item', item: task.target.item, value: remaining } }] :
-      masterySplitMinutes(key, model.durationForCycles(attempts)) };
+      masterySplitMinutes(key, model.durationForCycles(attempts), margin) };
   }
   if (kind === 'level') {
     const plan = model.planXp?.(remaining);
@@ -262,14 +263,24 @@ function planMasteryTask(task, skill, state, character, models = new Map()) {
     };
     // Plan the materials with a safety margin; fall back to the exact amount when the margin can't be supplied.
     let { shopping, materials } = supply(costsFor(Math.ceil(attempts * MASTERY_SUPPLY_MARGIN) + MASTERY_SUPPLY_EXTRA));
-    if (materials.missing.length) ({ shopping, materials } = supply(costs));
+    let finalSteps = option.steps;
+    if (materials.missing.length) {
+      // Without the margin, stop at the task's own expected output rather than the margin-inflated estimate, and
+      // supply what reaching that stop takes: rounding it up to a whole item can need a little more than the task.
+      finalSteps = masteryFinalSteps(task, skill, option.action, model, amount.remaining, 1)?.steps ?? option.steps;
+      const stop = finalSteps.at(-1)?.goal;
+      const perAttempt = stop?.type === 'item' ?
+        model.drops.filter(row => row.id === stop.item).reduce((sum, row) => sum + row.quantity, 0) : 0;
+      const needed = perAttempt > 0 ? Math.max(attempts, Math.ceil(stop.value / perAttempt - 1e-9)) : attempts;
+      ({ shopping, materials } = supply(costsFor(needed)));
+    }
     const missing = [...materials.missing.map(queueItemName), ...money.map(cost => shopCurrencyName(cost.id))];
     const seconds = option.seconds + materials.steps.reduce((sum, step) => sum + (step.seconds ?? 0), 0);
     if (missing.length) {
       if (!shortage || seconds < shortage.seconds) shortage = { ...option, seconds, missing };
       continue;
     }
-    const steps = [...(materials.steps.length ? productionQueueSteps(materials) : []), ...option.steps];
+    const steps = [...(materials.steps.length ? productionQueueSteps(materials) : []), ...finalSteps];
     if (!steps.length || !steps.every(step => validQueueStep(step) && skills?.includes(actionQueue.targets.get(step.key)?.skill))) continue;
     if (!best || seconds < best.seconds) best = { ...option, seconds, steps, materials, shopping };
   }
