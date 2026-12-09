@@ -271,11 +271,14 @@ function combatTrainingBand(value, share) {
 
 function compareCombatTraining(a, b) {
   if (a.goalHours != null && b.goalHours != null) {
-    const keys = row => [combatTrainingBand(row.goalHours, COMBAT_TRAINING_TIE), combatTrainingBand(row.foodPerHour, 0.01),
-      combatTrainingBand(row.damageTakenPerHour, 0.01)];
-    const x = keys(a);
-    const y = keys(b);
-    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] < y[i] ? -1 : 1;
+    // Upkeep is worked out on first read, which costs a forecast, so read it only when the bands before it tie.
+    const keys = [row => combatTrainingBand(row.goalHours, COMBAT_TRAINING_TIE), row => combatTrainingBand(row.foodPerHour, 0.01),
+      row => combatTrainingBand(row.damageTakenPerHour, 0.01)];
+    for (const key of keys) {
+      const x = key(a);
+      const y = key(b);
+      if (x !== y) return x < y ? -1 : 1;
+    }
     return a.goalHours - b.goalHours;
   }
   if (a.goalHours != null) return -1;

@@ -269,4 +269,9 @@ test('near ties in time sort consistently, so a chain of them cannot put a slowe
   // A clearly faster plan still wins regardless of food, and an exact tie falls back to food.
   assert(compareCombatTraining(plan(1, 100), plan(1.01, 0)) < 0);
   assert(compareCombatTraining(plan(1, 5), plan(1, 10)) < 0);
+  // Upkeep costs a forecast to work out, so it isn't read when the times already differ.
+  let reads = 0;
+  const lazy = goalHours => ({ goalHours, get foodPerHour() { reads++; return 0; }, get damageTakenPerHour() { reads++; return 0; } });
+  compareCombatTraining(lazy(1), lazy(2));
+  assert.equal(reads, 0);
 });
