@@ -47,11 +47,13 @@ function isBonusDrop(index, id, action) {
   return Boolean(index.bonusDrops?.get(id)?.has(action.id));
 }
 
-// Ingredient sources: use a random bonus drop only when no regular recipe for the item can run.
-function ingredientSources(index, id, usable = () => true) {
+// Sources to try for an item, in passes: an ingredient tries its regular recipes first and falls back to random
+// bonus drops only when none of them can supply it; an item asked for directly may come from any source.
+function ingredientSourcePasses(index, id, direct) {
   const all = index.producers.get(id) ?? [];
-  const regular = all.filter(action => !isBonusDrop(index, id, action) && usable(action));
-  return regular.length ? regular : all;
+  const bonus = all.filter(action => isBonusDrop(index, id, action));
+  return direct || !bonus.length || bonus.length === all.length ? [all] :
+    [all.filter(action => !bonus.includes(action)), bonus];
 }
 
 function productionFamily(index, target) {
@@ -197,20 +199,20 @@ function planProduction(catalog, profile, index, target, hours, useStock, evalua
         bestCost = cost;
       }
     }
-    // An item asked for directly (no trail) may come from any of its sources, bonus drops included; ingredients
-    // fall back to bonus drops only when no regular recipe can run.
-    const usable = action => modelFor(action)?.output.get(id) > 0;
-    for (const action of trail.size ? ingredientSources(index, id, usable) : index.producers.get(id) ?? []) {
-      const model = modelFor(action);
-      const quantity = model?.output.get(id);
-      const amount = strategy.quantityMix && model?.randomItems.has(id) ? quantity / (1 + reservePercent / 100) : quantity;
-      if (!(amount > 0)) continue;
-      sources.push({ model, amount });
-      const cycles = Math.max(1, roundUp(missing / amount));
-      if (!Number.isSafeInteger(cycles)) continue;
-      if (!strategy.xp && strategy.rate == null && best && state.seconds + model.duration(cycles) > best.seconds) continue;
-      const candidate = copy(state);
-      if (run(candidate, model, cycles, nextTrail, timeLimit, strategy, after)) consider(candidate);
+    for (const pass of ingredientSourcePasses(index, id, !trail.size)) {
+      for (const action of pass) {
+        const model = modelFor(action);
+        const quantity = model?.output.get(id);
+        const amount = strategy.quantityMix && model?.randomItems.has(id) ? quantity / (1 + reservePercent / 100) : quantity;
+        if (!(amount > 0)) continue;
+        sources.push({ model, amount });
+        const cycles = Math.max(1, roundUp(missing / amount));
+        if (!Number.isSafeInteger(cycles)) continue;
+        if (!strategy.xp && strategy.rate == null && best && state.seconds + model.duration(cycles) > best.seconds) continue;
+        const candidate = copy(state);
+        if (run(candidate, model, cycles, nextTrail, timeLimit, strategy, after)) consider(candidate);
+      }
+      if (best) break;
     }
     if (strategy.quantityMix && sources.length > 1) {
       const sorted = sources.sort((a, b) => a.model.seconds / a.amount - b.model.seconds / b.amount);
@@ -610,6 +612,8 @@ function initProduction(catalog) {
   // Listen on the parent, so the suggestion picker on the input sees Enter first: accepting a suggestion only fills
   // in the field, and the next Enter adds it.
   bankItem.parentElement.addEventListener('keydown', event => {
+    // Enter that confirms an input method's composition (Chinese, Japanese…) isn't a request to add the item.
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.target === bankItem && event.key === 'Enter' && !event.defaultPrevented) {
       event.preventDefault();
       addProductionBankItem();

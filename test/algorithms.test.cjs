@@ -345,6 +345,21 @@ test('an item asked for directly can come from a bonus drop when its regular rec
   assert.deepEqual(plans.find(plan => plan.item === 'pearl')?.steps.map(step => step.action.id), ['Fishing:pool']);
 });
 
+test('an ingredient falls back to a bonus drop when its regular recipe needs something unobtainable', () => {
+  const fish = { ...recipe, id: 'Fishing:pool', skill: 'Fishing', kind: 'Fishing', minSeconds: 3, maxSeconds: 3,
+    costs: [], rewards: [], fishChance: 1, fish: [['ore', 1, 1, 1, 1]], special: [['pearl', 1, 0.5]] };
+  // An unlocked pearl recipe whose input nothing can make or supply.
+  const press = { ...recipe, id: 'Crafting:pearl', recipe: 'pearl', costs: [['unobtainium', 1]], rewards: [['pearl', 1, 1]], seconds: 1 };
+  const ring = { ...recipe, id: 'Crafting:ring', recipe: 'ring', costs: [['pearl', 1]], rewards: [['ring', 1, 1]], seconds: 1 };
+  const data = { ...catalog([fish, press, ring]), items: { ...items, pearl: { price: 50 }, ring: { price: 100 }, unobtainium: { price: 1 } } };
+  const actor = { ...profile, stock: {}, levels: { ...profile.levels, Fishing: 10 } };
+  const ids = options => planProduction(data, actor, indexProduction(data), 'ring', 1, false, productionCycle, options)
+    .find(plan => plan.item === 'ring')?.steps.map(step => step.action.id);
+  assert.deepEqual(ids({ targetQuantity: 1 }), ['Fishing:pool', 'Crafting:ring']);
+  assert.deepEqual(ids({})?.at(-1), 'Crafting:ring');
+  assert(ids({}).includes('Fishing:pool'));
+});
+
 test("Mining's procs other than the rock's own ore count as bonus drops", () => {
   const mine = { id: 'Mining:rock', skill: 'Mining', kind: 'Mining', costs: [], rewards: [['gem', 1, 0.01]],
     ore: ['ore', 1, 0.5], bar: 'bar', stone: 'stone', essence: 'essence' };
