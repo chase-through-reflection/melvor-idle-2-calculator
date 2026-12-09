@@ -18,6 +18,7 @@ const masteryKinds = {
   WoodcuttingCutTree: 'gather', MiningMineRock: 'gather', FishingFishRecipe: 'gather',
   FiremakingBurnRecipe: 'make', CookRecipe: 'make', ArtisanCreateRecipe: 'make',
   ArtisanCreateRecipeGoalCategory: 'make', ArtisanCompleteStep: 'steps',
+  HerbloreBrewPotionCategory: 'make', HerbloreBrewPotionGroup: 'make',
   ItemStatistic: 'item', ActionGainItem: 'item', Level: 'level', ActionGainItemValue: 'value'
 };
 
@@ -25,7 +26,8 @@ const masteryManualReasons = {
   WoodcuttingDamageTree: '按概率触发，无法设定停止条件', WoodcuttingInstantCut: '按概率触发，无法设定停止条件',
   WoodcuttingDealDoubleDamage: '按概率触发，无法设定停止条件', MiningEarlyBreak: '按概率触发，无法设定停止条件',
   ArtisanPreserveItem: '按概率触发，无法设定停止条件', ArtisanSkipStep: '按概率触发，无法设定停止条件',
-  PreserveCookingItem: '按概率触发，无法设定停止条件', PetUnlocked: '需要获得宠物',
+  PreserveCookingItem: '按概率触发，无法设定停止条件', PreserveHerbloreItem: '按概率触发，无法设定停止条件',
+  PetUnlocked: '需要获得宠物',
   EquipmentItemEquipped: '需要装备物品', ToolbeltItemEquipped: '需要装备工具'
 };
 
@@ -80,6 +82,10 @@ function masteryDescription(task, skill) {
     case 'ArtisanCreateRecipe':
     case 'ArtisanCreateRecipeGoalCategory':
       return t(target.outputQuantity ? '制作 {count} 件{group}' : '制作{group} {count} 次', { group: group || skillName(skill, catalog.xpSkills), count });
+    case 'HerbloreBrewPotionCategory':
+    case 'HerbloreBrewPotionGroup':
+      return t('酿造 {count} 瓶{group}（{potency}）', { count, potency: masteryLabel(target.potency),
+        group: masteryLabel(target.potionGroup ?? target.category) });
     case 'ArtisanCompleteStep': return t('在{group}中完成 {count} 个制作步骤', { group: group || skillName(skill, catalog.xpSkills), count });
     case 'ItemStatistic':
     case 'ActionGainItem': return t('获得 {count} 个 {item}', { item, count });
@@ -106,6 +112,10 @@ function masteryCandidates(task, skill) {
         (!target.subcategory || action.subcategory === target.subcategory));
     case 'ArtisanCreateRecipeGoalCategory':
       return actions.filter(action => action.goalCategories?.includes(target.goalCategory));
+    // Brewing tasks count potions of one potency, from a potion group or a whole category.
+    case 'HerbloreBrewPotionCategory': case 'HerbloreBrewPotionGroup':
+      return target.potency && (target.potionGroup || target.category) ? actions.filter(action => action.potency === target.potency &&
+        (target.potionGroup ? action.potionGroup === target.potionGroup : action.category === target.category)) : [];
     case 'ItemStatistic': case 'ActionGainItem':
       return actions.filter(action => action.outputItems?.includes(target.item));
     case 'Level': case 'ActionGainItemValue':
@@ -152,7 +162,7 @@ function masteryFinalSteps(task, skill, action, model, remaining) {
   }
   if (kind === 'make' || kind === 'steps') {
     const outputItem = action.rewards?.[0]?.[0];
-    if (kind === 'make' && task.target?.outputQuantity) {
+    if (kind === 'make' && (task.target?.outputQuantity || task.kind.startsWith('HerbloreBrewPotion'))) {
       const perAttempt = drop(outputItem);
       if (!(perAttempt > 0)) return null;
       const attempts = Math.ceil(remaining / perAttempt);
