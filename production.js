@@ -789,11 +789,30 @@ function productionQueueSteps(plan) {
   });
   const laterUse = (index, id) => plan.steps.slice(index + 1).reduce((total, next) => total +
     next.used.filter(row => !row.currency && row.id === id).reduce((sum, row) => sum + row.quantity, 0), 0);
-  // The same limits the queue goals get below; the target item's limit is its whole remaining quantity.
-  const capGoal = (index, id, value, more) => {
-    if (id === plan.item) value = Math.min(value, remaining);
+  // The same limits the queue goals get below. The target item's limit is what earlier steps leave of it.
+  const capGoal = (index, id, value, more, targetLeft) => {
+    if (id === plan.item) value = Math.min(value, targetLeft);
     if (plan.shoppingDemand?.has(id)) value = Math.min(value, Math.ceil(plan.shoppingDemand.get(id) + laterUse(index, id) + more));
     return value;
+  };
+  const goalItem = (index, products) => products.length === 1 &&
+    queueGoalItems('item', actionQueue.targets.get(plan.steps[index].action?.id)).includes(products[0].id);
+  // How much of the target each step may still make, following the same order as the queue goals below.
+  const targetLeft = [];
+  let left = remaining;
+  for (const [index, products] of productsAt.entries()) {
+    targetLeft[index] = left;
+    const output = products.find(row => row.id === plan.item);
+    if (output) left = Math.max(0, left - (goalItem(index, products) ? Math.min(left, roundUp(output.quantity)) : Math.floor(output.quantity)));
+  }
+  // What later steps use of an item, up to the next step that makes it again: the share this producer covers.
+  const served = (index, id) => {
+    let total = 0;
+    for (let next = index + 1; next < plan.steps.length; next++) {
+      if (productsAt[next].some(row => row.id === id)) break;
+      total += plan.steps[next].used.filter(row => !row.currency && row.id === id).reduce((sum, row) => sum + row.quantity, 0);
+    }
+    return total;
   };
   // The plan counts average (fractional) crafts, but the game runs whole ones, so a step can use up to one craft's
   // inputs more than planned. Walk back from the last step and hand that extra to the nearest earlier step that
@@ -804,10 +823,13 @@ function productionQueueSteps(plan) {
     const step = plan.steps[index];
     const product = productsAt[index].length === 1 ? productsAt[index][0] : null;
     if (!product || !(step.cycles > 0) || !(product.quantity > 0)) continue;
-    const more = pending.get(product.id) ?? 0;
+    // Output the step already makes beyond what its consumers plan to use covers part of the extra.
+    const surplus = product.id === plan.item || plan.shoppingDemand?.has(product.id) ? 0 :
+      Math.max(0, product.quantity - served(index, product.id));
+    const more = Math.max(0, (pending.get(product.id) ?? 0) - surplus);
     pending.delete(product.id);
     extra[index] = more;
-    const goal = capGoal(index, product.id, roundUp(product.quantity + more), more);
+    const goal = capGoal(index, product.id, roundUp(product.quantity + more), more, targetLeft[index]);
     const cycles = roundUp(goal / (product.quantity / step.cycles));
     for (const row of step.used) {
       if (!row.currency) pending.set(row.id, (pending.get(row.id) ?? 0) + Math.max(0, row.quantity * cycles / step.cycles - row.quantity));
@@ -818,9 +840,9 @@ function productionQueueSteps(plan) {
     const target = actionQueue.targets.get(key);
     const minutes = Math.ceil(step.seconds / 60);
     const products = productsAt[index];
-    if (products.length === 1 && queueGoalItems('item', target).includes(products[0].id)) {
+    if (goalItem(index, products)) {
       const { id, quantity } = products[0];
-      const value = capGoal(index, id, roundUp(quantity + (extra[index] ?? 0)), extra[index] ?? 0);
+      const value = capGoal(index, id, roundUp(quantity + (extra[index] ?? 0)), extra[index] ?? 0, remaining);
       if (id === plan.item) {
         remaining -= value;
         if (!value) return [];

@@ -304,10 +304,23 @@ test('quantity production queues budget whole crafts once per producing step and
 
   // Two thread → cloth batches: each thread step covers its own cloth step's rounding, not both.
   const third = 4 / 3;
+  const spin = 8 / 9; // makes exactly the 4/3 thread its cloth step plans to use
   assert.deepEqual(goals(context.productionQueueSteps({ item: 'cloth', targetQuantity: 4, steps: [
-    step('spin1', third, ['thread', 2], [['fiber', third]]), step('weave1', third, ['cloth', 2], [['thread', third]]),
-    step('spin2', third, ['thread', 2], [['fiber', third]]), step('weave2', third, ['cloth', 2], [['thread', third]])
-  ] })), [['spin1', 3], ['weave1', 2], ['spin2', 3], ['weave2', 2]]);
+    step('spin1', spin, ['thread', third], [['fiber', spin]]), step('weave1', third, ['cloth', 2], [['thread', third]]),
+    step('spin2', spin, ['thread', third], [['fiber', spin]]), step('weave2', third, ['cloth', 2], [['thread', third]])
+  ] })), [['spin1', 2], ['weave1', 2], ['spin2', 2], ['weave2', 2]]);
+
+  // One smelt makes 2 bars but the parts only plan to use 2/3 of a bar, so that surplus covers the whole-craft extra.
+  assert.deepEqual(goals(context.productionQueueSteps({ item: 'sword', targetQuantity: 1, steps: [
+    step('smelt', 1, ['bar', 2], [['ore', 1]]), step('part', 2 / 3, ['part', 1], [['bar', 2 / 3]]),
+    step('smith', 1, ['sword', 1], [['part', 1]])
+  ] })), [['smelt', 2], ['part', 1], ['smith', 1]]);
+
+  // Two producers of the target: the second only has to make what the first leaves, so its smelt needs one bar.
+  assert.deepEqual(goals(context.productionQueueSteps({ item: 'sword', targetQuantity: 3, steps: [
+    step('smeltA', 1, ['bar', 1], [['ore', 1]]), step('smithA', 1, ['sword', 2], [['bar', 1]]),
+    step('smeltB', 1, ['bar', 1], [['ore', 1]]), step('smithB', 1, ['sword', 1.5], [['bar', 1]])
+  ] })), [['smeltA', 1], ['smithA', 2], ['smeltB', 1], ['smithB', 1]]);
 });
 
 test('quantity buffers use the selected product rather than random byproducts or skill type', () => {
